@@ -471,6 +471,9 @@ impl App {
             }
             Action::Performance => self.gui.screen = Screen::Performance,
             Action::Controls => {
+                // Oxide-NX graphical controller guide v0.5.1
+                #[cfg(target_os = "horizon")]
+                { self.gui.nx_controls_page = 0; }
                 self.gui.pending_binding = None;
                 self.gui.screen = Screen::Controls;
             }
@@ -610,6 +613,12 @@ impl App {
                     self.capture(true);
                 }
             }
+            // Oxide-NX console HUD v0.5.2
+            #[cfg(target_os = "horizon")]
+            Action::NxHudCycle => {
+                self.gui.options.nx_console_hud = (self.gui.options.nx_console_hud + 1) % 3;
+                self.persist_options();
+            }
             Action::SettingsDone => {
                 self.gui.pending_binding = None;
                 self.gui.settings_back();
@@ -628,7 +637,7 @@ impl App {
                 {
                     return Ok(());
                 }
-                let fancy = self.gui.options.fancy;
+                let lighting = (self.gui.options.fancy, self.gui.options.smooth_lighting);
                 if matches!(action, Action::PreviousPlayerMarker(_)) {
                     self.gui.options.cycle_player_marker(setting, false);
                 } else {
@@ -640,7 +649,8 @@ impl App {
                 self.appearances
                     .set_osm_disabled(self.gui.options.disable_osm_cosmetics);
                 self.apply_options(
-                    fancy != self.gui.options.fancy || setting == settings::Setting::SmoothLighting,
+                    lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting)
+                        || setting == settings::Setting::SmoothLighting,
                 );
                 if setting == settings::Setting::Fullscreen {
                     self.apply_fullscreen();
@@ -651,6 +661,11 @@ impl App {
                 self.gui.options.change(settings::Setting::SmoothLighting);
                 self.apply_options(true);
                 self.persist_options();
+            }
+            #[cfg(target_os = "horizon")]
+            Action::NxControlsPage(i) => {
+                self.gui.pending_binding = None;
+                self.gui.nx_controls_page = i.min(3);
             }
             Action::Rebind(i) => self.gui.pending_binding = Some(i),
             Action::Singleplayer => self.load_world_list()?,

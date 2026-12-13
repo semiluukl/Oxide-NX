@@ -202,6 +202,11 @@ impl App {
             }
             // Budgets are soft: an individual chunk upload is atomic. Never
             // wait for meshing, and leave excess completed jobs for next frame.
+            #[cfg(target_os = "horizon")]
+            {
+                let pos = self.camera.precise_position().floor().as_ivec3();
+                stream.set_upload_center((pos.x.div_euclid(16), pos.z.div_euclid(16)));
+            }
             renderer.stats.chunk_uploads = stream.upload_ready_with_budget(
                 usize::from(self.gui.options.chunk_uploads),
                 |key, sections| renderer.replace_sections(key, sections),
@@ -298,7 +303,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn update_player(&mut self) {
+    pub(super) fn update_player(&mut self, network_clock: Option<(bool, f64)>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_physics).as_secs_f64();
         self.last_physics = now;
@@ -404,8 +409,12 @@ impl App {
         let waiting = self.player.waiting_for_chunks;
         let previous = self.player.feet;
         let grounded = self.player.on_ground;
-        self.player
-            .advance(dt, terrain, input, self.camera.network_pose().yaw);
+        let yaw = self.camera.network_pose().yaw;
+        if let Some((due, phase)) = network_clock {
+            self.player.advance_network_tick(due, phase, terrain, input, yaw);
+        } else {
+            self.player.advance(dt, terrain, input, yaw);
+        }
         for sound in std::mem::take(&mut self.player.sounds) {
             self.effects.event(
                 sound,

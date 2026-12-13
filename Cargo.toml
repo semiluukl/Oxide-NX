@@ -6,7 +6,18 @@ resolver = "2"
 # wgpu-hal 30.0.1 with NVIDIA's EGL window configs treated as presentable, so the
 # OpenGL backend works on Linux with the proprietary driver. See vendor/wgpu-hal/OXIDE_PATCH.md.
 [patch.crates-io]
-wgpu-hal = { path = "vendor/wgpu-hal" }
+zip = { path = "vendor/zip-9.3.0" }
+getrandom04 = { package = "getrandom", path = "vendor/getrandom-0.4.3" }
+wgpu-hal = { path = "../horizon-switch/third_party/wgpu-hal" }
+wgpu = { path = "../horizon-switch/switch/patches/wgpu-30.0.1" }
+wgpu-core = { path = "../horizon-switch/switch/patches/wgpu-core-30.0.1" }
+wgpu-core-deps-windows-linux-android = { path = "../horizon-switch/switch/patches/wgpu-core-deps-windows-linux-android-30.0.1" }
+winit = { path = "../horizon-switch/switch/patches/winit-0.30.13" }
+libc = { path = "../horizon-switch/switch/patches/libc-0.2.191" }
+getrandom02 = { path = "../horizon-switch/switch/patches/getrandom-0.2.17", package = "getrandom" }
+getrandom = { path = "../horizon-switch/switch/patches/getrandom-0.3.4" }
+ring = { path = "../horizon-switch/switch/patches/ring-0.17.14" }
+arboard = { path = "../horizon-switch/switch/patches/arboard-nx" }
 
 [workspace.package]
 version = "1.1.2"

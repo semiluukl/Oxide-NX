@@ -120,6 +120,10 @@ impl ScaledScene {
             })],
             ..Default::default()
         });
+        self.encode_upscale(&mut pass);
+    }
+
+    pub(super) fn encode_upscale(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
         pass.draw(0..3, 0..1);

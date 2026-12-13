@@ -10,6 +10,8 @@ impl App {
         let dt = interval.as_secs_f32();
         self.frame_meter.observe(f64::from(dt));
         self.last_frame = now;
+        #[cfg(target_os = "horizon")]
+        self.nx_update_resolution(interval.as_secs_f64());
         if self.zoom_held() {
             self.camera.advance_zoom(true);
             if self.gui.options.smooth_zoom {
@@ -63,6 +65,27 @@ impl App {
             ) {
                 eprintln!("Frame logging stopped: {error}");
                 self.frame_log = None;
+            }
+        }
+    }
+
+    #[cfg(target_os = "horizon")]
+    fn nx_update_resolution(&mut self, seconds: f64) {
+        let options = &self.gui.options;
+        if options.render_scale != 0 || options.anaglyph
+            || self.gui.screen != gui::Screen::Game || self.remote.is_none()
+            || self.benchmark.is_some() || self.nx_keyboard_active()
+        {
+            self.nx_resolution.reset();
+            return;
+        }
+        let target = if options.frame_limit == 0 { 60 } else { options.frame_limit.min(60) };
+        if let Some(renderer) = &mut self.renderer {
+            let current = renderer.nx_render_scale();
+            let wait_ms = renderer.stats.surface_acquire_ms + renderer.stats.present_ms;
+            if let Some(next) = self.nx_resolution.observe(seconds, wait_ms, current, target) {
+                eprintln!("[NX DRS] {current}% -> {next}% (target {target} FPS)");
+                renderer.set_render_scale(next);
             }
         }
     }
@@ -681,6 +704,14 @@ impl App {
             let size = window.inner_size();
             self.emote_wheel_mesh((size.width, size.height))
         });
+        // Oxide-NX v0.5.0 quick action wheel
+        #[cfg(target_os = "horizon")]
+        let quick_ui = self.window.as_ref().and_then(|window| {
+            let size = window.inner_size();
+            self.nx_quick_wheel_mesh((size.width, size.height))
+        });
+        #[cfg(target_os = "horizon")]
+        let quick_open = quick_ui.is_some();
         let editor_ui = self.window.as_ref().and_then(|window| {
             let size = window.inner_size();
             self.emote_editor_mesh(view, (size.width, size.height))
@@ -689,6 +720,20 @@ impl App {
             .remote
             .as_ref()
             .map_or(&self.offline_inventory, |s| &s.inventory);
+        // Oxide-NX console HUD v0.5.2
+        #[cfg(target_os = "horizon")]
+        let nx_hud_active = self.gui.options.nx_console_hud != 0
+            && self.hud_visible && self.captured && self.gui.screen == gui::Screen::Game
+            && inventory.window.is_none() && self.items.viewer.is_none()
+            && !self.options.entity_preview && self.emote_editor.is_none()
+            && !self.show_performance && !self.hud.sleeping && self.benchmark.is_none()
+            && self.remote.as_ref().is_some_and(|s| s.health > 0 && s.disconnected.is_none());
+        #[cfg(target_os = "horizon")]
+        {
+            self.hud.nx_console_update(inventory, now, nx_hud_active);
+            self.gui.nx_hud_reserve = nx_hud_active;
+            self.minimap.nx_hud_reserve = nx_hud_active;
+        }
         let terrain = self
             .remote
             .as_ref()
@@ -882,7 +927,16 @@ impl App {
                 crate::tooltip::draw(&mut b, &tooltip.lines, tooltip.mouse, [w as i32, h as i32]);
                 ui.append(b.mesh);
             }
+            #[cfg(target_os = "horizon")]
+            if nx_hud_active && !quick_open && !self.emote_wheel.open {
+                ui.append(self.hud.nx_console_draw(inventory, self.target, now,
+                    self.gui.options.nx_console_hud, size, glyph_widths));
+            }
             if let Some(wheel) = wheel_ui {
+                ui.append(wheel);
+            }
+            #[cfg(target_os = "horizon")]
+            if let Some(wheel) = quick_ui {
                 ui.append(wheel);
             }
             if let Some(editor) = editor_ui {
@@ -893,8 +947,99 @@ impl App {
                 && inventory.window.is_none()
                 && self.items.viewer.is_none()
                 && !self.emote_wheel.open;
+            #[cfg(target_os = "horizon")]
+            let show_crosshair = show_crosshair && !quick_open;
             #[cfg(target_arch = "wasm32")]
             ui.append(touch_ui.unwrap_or_default());
+
+
+            // Oxide-NX controller menu navigation
+            #[cfg(target_os = "horizon")]
+            let nx_focus_drawn = if !self.captured && self.pad.nx_menu_focus
+                && self.pad.nx_menu_screen == Some((self.gui.screen, self.gui.pending_link.is_some()))
+            {
+                let (scale, logical) = hud::gui_size(size);
+                let cursor = self.cursor.map(|v| v / scale);
+                let targets = self.gui.nx_menu_targets(logical);
+                if let Some(target) = targets.iter().find(|t| t.contains(cursor)) {
+                    let mut focus = hud::Builder {
+                        mesh: Mesh::default(), scale, glyph_widths: &self.atlas.ui.glyph_widths,
+                    };
+                    let [x, y, w, h] = target.rect;
+                    let color = [0.30, 0.88, 1.0];
+                    // Draw inside the hit rectangle: no overlap with neighboring buttons.
+                    for rect in [[x, y, w, 1.], [x, y+h-1., w, 1.],
+                        [x, y, 1., h], [x+w-1., y, 1., h]] {
+                        focus.solid(rect, color);
+                    }
+                    let hint = if target.field.is_some() { "A Edit   B Back" }
+                        else if target.slider.is_some() { "ZL / ZR Adjust   B Back" }
+                        else if matches!(self.gui.screen, gui::Screen::Multiplayer | gui::Screen::Singleplayer |
+                            gui::Screen::TexturePacks | gui::Screen::Language) { "A Select   B Back   L/R Scroll" }
+                        else if self.gui.screen == gui::Screen::Main { "A Select" }
+                        else { "A Select   B Back" };
+                    let width = focus.width(hint);
+                    let hx = (logical.0 - width - 4.).max(0.);
+                    focus.alpha([hx-2., 0., width+4., 12.], [0.; 3], 0.75);
+                    focus.text(hint, hx, 2., [1.; 3]);
+                    ui.append(focus.mesh);
+                    true
+                } else { false }
+            } else { false };
+            // Oxide-NX software cursor: retain it for inventory and free-pointer mode.
+            #[cfg(target_os = "horizon")]
+            if !self.captured && !nx_focus_drawn {
+                let x = self.cursor[0].round();
+                let y = self.cursor[1].round();
+
+                let mut pointer = hud::Builder {
+                    mesh: Mesh::default(),
+                    scale: 1.0,
+                    glyph_widths: &self.atlas.ui.glyph_widths,
+                };
+
+                let pixels = [
+                    "#...........",
+                    "##..........",
+                    "#W#.........",
+                    "#WW#........",
+                    "#WWW#.......",
+                    "#WWWW#......",
+                    "#WWWWW#.....",
+                    "#WWWWWW#....",
+                    "#WWWWWWW#...",
+                    "#WWWW#####..",
+                    "#WW#W#......",
+                    "#W##WW#.....",
+                    "##..#W#.....",
+                    "#...#WW#....",
+                    ".....#W#....",
+                    ".....##.....",
+                ];
+
+                for (row, line) in pixels.iter().enumerate() {
+                    for (col, pixel) in line.bytes().enumerate() {
+                        let color = match pixel {
+                            b'#' => [0.0; 3],
+                            b'W' => [1.0; 3],
+                            _ => continue,
+                        };
+
+                        pointer.solid(
+                            [
+                                x + col as f32 * 2.0,
+                                y + row as f32 * 2.0,
+                                2.0,
+                                2.0,
+                            ],
+                            color,
+                        );
+                    }
+                }
+
+                ui.append(pointer.mesh);
+            }
+
             renderer.replace_ui(&ui, !show_crosshair);
             let mut ui_bytes = ui.upload_bytes();
             if show_crosshair {

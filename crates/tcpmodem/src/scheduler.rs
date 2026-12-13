@@ -376,7 +376,7 @@ impl Scheduler {
     // ============================================================ writer thread
 
     /// Runs the writer loop until termination. `Ok(true)` on a graceful exit.
-    pub fn run(&self, inner: &Inner, out: &mut TcpStream) -> Result<()> {
+    pub fn run(&self, inner: &Inner, out: &mut &TcpStream) -> Result<()> {
         let mut batch = vec![0u8; BATCH_SIZE];
         let mut finished = Vec::new();
         loop {

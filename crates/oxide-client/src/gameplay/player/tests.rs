@@ -23,6 +23,24 @@ use super::*;
 use crate::chunk::Chunk;
 use std::sync::Arc;
 
+#[test]
+fn nx_network_tick_keeps_one_step_per_packet() {
+    let terrain = floor();
+    let feet = DVec3::new(8.5, 2., 8.5);
+    let mut normal = Player::new(feet);
+    let mut network = Player::new(feet);
+    let input = Input { forward: 1., ..Input::default() };
+    normal.advance(TICK, &terrain, input, 0.);
+    network.advance_network_tick(true, 0., &terrain, input, 0.);
+    assert_eq!(normal.feet, network.feet);
+    network.advance_network_tick(false, TICK / 2., &terrain, input, 0.);
+    assert_eq!(normal.feet, network.feet);
+    assert!((network.accumulator - TICK / 2.).abs() < 1e-12);
+    normal.advance(TICK, &terrain, input, 0.);
+    network.advance_network_tick(true, 0., &terrain, input, 0.);
+    assert_eq!(normal.feet, network.feet);
+}
+
 fn pool(id: u8) -> Terrain {
     let mut terrain = floor();
     for x in 3..14 {

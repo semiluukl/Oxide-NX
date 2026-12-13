@@ -61,8 +61,9 @@ fn declining_never_saves_password() -> Result<()> {
     assert!(!path.exists());
     Ok(())
 }
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", target_os = "horizon"))]
 #[cfg_attr(target_os = "macos", ignore = "requires an unlocked macOS Keychain")]
+#[cfg_attr(target_os = "horizon", ignore = "requires writable test temp directory on Horizon")]
 #[test]
 fn login_needs_consent_and_sends_once() -> Result<()> {
     let unique = std::time::SystemTime::now()

@@ -36,7 +36,7 @@ struct Router<'a> {
 }
 
 /// Reads until termination; returns whether the peer closed the transport (EOF).
-pub(crate) fn run(inner: &Inner, socket: &mut TcpStream, buf: &mut [u8]) -> (bool, Result<()>) {
+pub(crate) fn run(inner: &Inner, socket: &mut &TcpStream, buf: &mut [u8]) -> (bool, Result<()>) {
     let max_frame_payload = inner.config.max_frame_payload();
     let mut decoder = FrameDecoder::new(max_frame_payload);
     let mut router = Router {

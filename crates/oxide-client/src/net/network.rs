@@ -37,7 +37,10 @@ pub struct Connection {
     #[cfg(not(target_arch = "wasm32"))]
     stop: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_os = "horizon"))]
     socket: TcpStream,
+    #[cfg(target_os = "horizon")]
+    socket: Arc<TcpStream>,
     #[cfg(not(target_arch = "wasm32"))]
     threads: Vec<thread::JoinHandle<()>>,
     /// The Hydra Protocol side channel, once the server offers one.
@@ -98,9 +101,21 @@ impl Connection {
         let stop = Arc::new(AtomicBool::new(false));
         let (outgoing, commands) = mpsc::sync_channel::<Vec<u8>>(64);
         let (events_sender, events) = mpsc::sync_channel(128);
+        // Oxide-NX shared network socket
+        #[cfg(target_os = "horizon")]
+        let socket = Arc::new(socket);
+
+        #[cfg(target_os = "horizon")]
+        let writer = Arc::clone(&socket);
+
+        #[cfg(not(target_os = "horizon"))]
         let mut writer = socket.try_clone()?;
         let writer_stop = stop.clone();
         let writer_events = events_sender.clone();
+        #[cfg(target_os = "horizon")]
+        let reader_socket = Arc::clone(&socket);
+
+        #[cfg(not(target_os = "horizon"))]
         let reader_socket = socket.try_clone()?;
         let mut connection = Self {
             events,
@@ -119,6 +134,9 @@ impl Connection {
                 thread::Builder::new()
                     .name("beta-writer".into())
                     .spawn(move || {
+                        #[cfg(target_os = "horizon")]
+                        let mut writer = writer.as_ref();
+
                         while !writer_stop.load(Ordering::Relaxed) {
                             match commands.recv_timeout(Duration::from_millis(100)) {
                                 // Nothing to write: the connection is closing.
@@ -150,7 +168,11 @@ impl Connection {
         let reader_hydra = connection.hydra.clone();
         let username = username.to_owned();
         connection.threads.push(thread::Builder::new().name("beta-reader".into()).spawn(move || {
-            let mut socket=BufReader::new(reader_socket);
+            #[cfg(target_os = "horizon")]
+            let mut socket = BufReader::new(reader_socket.as_ref());
+
+            #[cfg(not(target_os = "horizon"))]
+            let mut socket = BufReader::new(reader_socket);
             let result=(||->Result<()> {
                 let mut head=Vec::new();
                 if version==protocol::Version::Beta173 {
@@ -249,7 +271,18 @@ impl Connection {
             .outgoing
             .try_send(protocol::position_with_ground(pose, on_ground)?)
         {
-            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                #[cfg(target_os = "horizon")]
+                {
+                    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count <= 8 || count % 32 == 0 {
+                        eprintln!("[NX NET] movement queue full: dropped update #{count}");
+                    }
+                }
+                Ok(())
+            },
             Err(TrySendError::Disconnected(_)) => bail!("Network writer stopped"),
         }
     }
@@ -845,6 +878,18 @@ impl Session {
     }
 
     fn apply_server_pose(&mut self, pose: Pose) -> Result<()> {
+        // OXIDE-NX NETWORK TIMING: sample real server position corrections.
+        #[cfg(target_os = "horizon")]
+        if self.spawn.is_some() && self.local.is_none() {
+            let distance = (pose.feet - self.entities.own_feet).length();
+            if distance > 0.5 {
+                static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                if count <= 8 || count % 32 == 0 {
+                    eprintln!("[NX NET] server position correction #{count} distance={distance:.2} blocks");
+                }
+            }
+        }
         // NetClientHandler.handleFlying echoes on the game thread as it moves
         // the player, so no older queued position can follow the echo.
         self.send(protocol::position(pose)?)?;
@@ -857,7 +902,36 @@ impl Session {
         Ok(())
     }
 
+
+    // Oxide-NX movement deadline
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_movement_deadline(&self) -> Option<Instant> {
+        if self.local.is_some()
+            || self.connection.is_none()
+            || self.spawn.is_none()
+            || self.health <= 0
+            || self.respawn_requested
+        {
+            return None;
+        }
+
+        Some(self.last_position + Duration::from_millis(50))
+    }
+
+    // Oxide-NX: sample the same movement clock for physics and packet scheduling.
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_movement_clock(&self, now: Instant) -> Option<(bool, f64)> {
+        self.nx_movement_deadline()?;
+        let next = next_movement_tick(self.last_position, now);
+        let phase = now.saturating_duration_since(next.unwrap_or(self.last_position));
+        Some((next.is_some(), phase.as_secs_f64().min(crate::player::TICK)))
+    }
+
     pub fn update_position(&mut self, pose: Pose, on_ground: bool) -> Result<()> {
+        self.update_position_at(pose, on_ground, Instant::now())
+    }
+
+    pub(crate) fn update_position_at(&mut self, pose: Pose, on_ground: bool, now: Instant) -> Result<()> {
         self.entities.own_feet = pose.feet;
         self.look = (pose.yaw, pose.pitch);
         if let Some(world) = &mut self.local {
@@ -874,8 +948,19 @@ impl Session {
         if self.health <= 0 || self.spawn.is_none() || self.respawn_requested {
             return Ok(());
         }
-        let now = Instant::now();
+        // `now` is the same sample used for the player's tick on Horizon.
         if let Some(next) = next_movement_tick(self.last_position, now) {
+            #[cfg(target_os = "horizon")]
+            {
+                let gap = now.saturating_duration_since(self.last_position);
+                if gap >= Duration::from_millis(100) {
+                    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count <= 8 || count % 32 == 0 {
+                        eprintln!("[NX NET] movement update gap #{}: {} ms", count, gap.as_millis());
+                    }
+                }
+            }
             self.alpha_tick()?;
             if let Some(connection) = &self.connection {
                 if self.vehicle.is_some() {

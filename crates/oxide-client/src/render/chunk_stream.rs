@@ -75,6 +75,9 @@ pub struct ChunkStream {
     dirty_since: BTreeMap<ChunkPos, Instant>,
     cancellation: BTreeMap<ChunkPos, Arc<AtomicBool>>,
     stats: StreamStats,
+    // Oxide-NX: camera position for prioritizing already-completed uploads.
+    #[cfg(any(target_os = "horizon", test))]
+    upload_center: ChunkPos,
 }
 
 impl ChunkStream {
@@ -112,6 +115,8 @@ impl ChunkStream {
             dirty_since: BTreeMap::new(),
             cancellation: BTreeMap::new(),
             stats: StreamStats::default(),
+            #[cfg(any(target_os = "horizon", test))]
+            upload_center: (0, 0),
         };
         for worker in 0..count {
             let (jobs, receiver) = mpsc::sync_channel::<Job>(1);
@@ -165,6 +170,14 @@ impl ChunkStream {
         if let Some(cancelled) = self.cancellation.get(&key) {
             cancelled.store(true, Ordering::Relaxed);
         }
+        // Oxide-NX: a finished but now obsolete result need not occupy a
+        // bounded upload slot until next_ready happens to encounter it.
+        #[cfg(any(target_os = "horizon", test))]
+        if let Some(index) = self.ready.iter().position(|done| done.key == key) {
+            self.ready.swap_remove(index);
+            self.running.remove(&key);
+            self.stats.discarded += 1;
+        }
         if terrain.chunks.contains_key(&key) {
             let entry = self.pending.entry(key).or_insert((0, 0));
             *entry = (self.revision, entry.1 | sections);
@@ -200,7 +213,14 @@ impl ChunkStream {
     /// Never waits for a worker. Only idle workers get a job, and only while
     /// fewer than the worker count plus `MAX_UPLOADS` columns are meshing or
     /// waiting for upload, so snapshots and meshes stay bounded during a burst.
+    #[cfg(any(target_os = "horizon", test))]
+    pub(crate) fn set_upload_center(&mut self, center: ChunkPos) {
+        self.upload_center = center;
+    }
+
     pub fn dispatch(&mut self, terrain: &Terrain, center: ChunkPos) -> Result<()> {
+        #[cfg(any(target_os = "horizon", test))]
+        self.set_upload_center(center);
         self.receive();
         #[cfg(target_arch = "wasm32")]
         self.mesh_here(terrain, center);
@@ -301,15 +321,32 @@ impl ChunkStream {
         }
     }
 
+    fn next_upload_index(&self) -> Option<usize> {
+        // Interactive edits still outrank ordinary streaming. Among ready
+        // ordinary jobs, prefer the camera's current neighborhood, not worker
+        // completion order. Saturation avoids overflow at extreme coordinates.
+        #[cfg(any(target_os = "horizon", test))]
+        {
+            let center = self.upload_center;
+            self.ready.iter().enumerate().min_by_key(|(_, done)| {
+                let dx = i64::from(done.key.0) - i64::from(center.0);
+                let dz = i64::from(done.key.1) - i64::from(center.1);
+                let distance = dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz));
+                (!self.interactive.contains(&done.key), distance)
+            }).map(|(index, _)| index)
+        }
+        #[cfg(not(any(target_os = "horizon", test)))]
+        {
+            self.ready.iter()
+                .position(|done| self.interactive.contains(&done.key))
+                .or_else(|| (!self.ready.is_empty()).then_some(0))
+        }
+    }
+
     /// A stale result never replaces newer terrain or resurrects an unloaded chunk.
     pub fn next_ready(&mut self) -> Result<Option<ColumnSections>> {
         self.receive();
-        while let Some(index) = self
-            .ready
-            .iter()
-            .position(|done| self.interactive.contains(&done.key))
-            .or_else(|| (!self.ready.is_empty()).then_some(0))
-        {
+        while let Some(index) = self.next_upload_index() {
             let done = self.ready.remove(index);
             self.running.remove(&done.key);
             if self.is_current(&done) {

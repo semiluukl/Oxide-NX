@@ -18,6 +18,11 @@ pub fn offline() -> bool {
     OFFLINE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(target_os = "horizon")]
+pub fn root() -> PathBuf {
+    PathBuf::from(crate::nx_platform::ROOT)
+}
+#[cfg(not(target_os = "horizon"))]
 pub fn root() -> PathBuf {
     data_root(
         std::env::consts::OS,
@@ -387,6 +392,9 @@ pub fn logo_text(text: &str) -> String {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    // Oxide-NX console HUD v0.5.2: 0 off, 1 compact, 2 full.
+    #[cfg(target_os = "horizon")]
+    pub nx_console_hud: u8,
     pub minimap: bool,
     pub map_zoom: u8,
     pub map_corner: u8,
@@ -529,6 +537,8 @@ pub const CONTROLS: [(&str, KeyCode); 18] = [
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "horizon")]
+            nx_console_hud: 2,
             minimap: true,
             map_zoom: 1,
             map_corner: 1,
@@ -660,6 +670,172 @@ const GRAPHICS_LEVELS: [GraphicsLevel; 4] = [
     },
 ];
 
+// Oxide-NX v0.3 phase 6: presets derived from the actual settings.
+#[cfg(any(target_os = "horizon", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NxGraphicsConfig {
+    render_scale: u8,
+    render_distance: u8,
+    frame_limit: u16,
+    fancy: bool,
+    smooth_lighting: bool,
+    clouds: bool,
+    entity_shadows: bool,
+    particles: u8,
+    animations: bool,
+    minimap: bool,
+    mesh_threads: u8,
+    chunk_uploads: u8,
+    chunk_budget: u8,
+    vsync: bool,
+    low_latency: bool,
+    frustum_culling: bool,
+    anaglyph: bool,
+}
+
+#[cfg(any(target_os = "horizon", test))]
+impl NxGraphicsConfig {
+    fn read(settings: &Settings) -> Self {
+        Self {
+            render_scale: settings.render_scale,
+            render_distance: settings.render_distance,
+            frame_limit: settings.frame_limit,
+            fancy: settings.fancy,
+            smooth_lighting: settings.smooth_lighting,
+            clouds: settings.clouds,
+            entity_shadows: settings.entity_shadows,
+            particles: settings.particles,
+            animations: settings.animations,
+            minimap: settings.minimap,
+            mesh_threads: settings.mesh_threads,
+            chunk_uploads: settings.chunk_uploads,
+            chunk_budget: settings.chunk_budget,
+            vsync: settings.vsync,
+            low_latency: settings.low_latency,
+            frustum_culling: settings.frustum_culling,
+            anaglyph: settings.anaglyph,
+        }
+    }
+    fn apply(self, settings: &mut Settings) {
+        settings.render_scale = self.render_scale;
+        settings.render_distance = self.render_distance;
+        settings.frame_limit = self.frame_limit;
+        settings.fancy = self.fancy;
+        settings.smooth_lighting = self.smooth_lighting;
+        settings.clouds = self.clouds;
+        settings.entity_shadows = self.entity_shadows;
+        settings.particles = self.particles;
+        settings.animations = self.animations;
+        settings.minimap = self.minimap;
+        settings.mesh_threads = self.mesh_threads;
+        settings.chunk_uploads = self.chunk_uploads;
+        settings.chunk_budget = self.chunk_budget;
+        settings.vsync = self.vsync;
+        settings.low_latency = self.low_latency;
+        settings.frustum_culling = self.frustum_culling;
+        settings.anaglyph = self.anaglyph;
+    }
+}
+
+#[cfg(any(target_os = "horizon", test))]
+const NX_GRAPHICS_PRESETS: [(&str, NxGraphicsConfig); 4] = [
+    ("Performance", NxGraphicsConfig {
+        render_scale: 55,
+        render_distance: 2,
+        frame_limit: 60,
+        fancy: false,
+        smooth_lighting: false,
+        clouds: false,
+        entity_shadows: false,
+        particles: 2,
+        animations: false,
+        minimap: false,
+        mesh_threads: 1,
+        chunk_uploads: 1,
+        chunk_budget: 1,
+        vsync: false,
+        low_latency: false,
+        frustum_culling: true,
+        anaglyph: false,
+    }),
+    ("Balanced", NxGraphicsConfig {
+        render_scale: 0,
+        render_distance: 1,
+        frame_limit: 60,
+        fancy: true,
+        smooth_lighting: true,
+        clouds: false,
+        entity_shadows: false,
+        particles: 1,
+        animations: true,
+        minimap: true,
+        mesh_threads: 2,
+        chunk_uploads: 2,
+        chunk_budget: 1,
+        vsync: false,
+        low_latency: false,
+        frustum_culling: true,
+        anaglyph: false,
+    }),
+    ("Quality", NxGraphicsConfig {
+        render_scale: 100,
+        render_distance: 1,
+        frame_limit: 30,
+        fancy: true,
+        smooth_lighting: true,
+        clouds: true,
+        entity_shadows: true,
+        particles: 0,
+        animations: true,
+        minimap: true,
+        mesh_threads: 2,
+        chunk_uploads: 2,
+        chunk_budget: 1,
+        vsync: false,
+        low_latency: false,
+        frustum_culling: true,
+        anaglyph: false,
+    }),
+    ("Battery Saver", NxGraphicsConfig {
+        render_scale: 55,
+        render_distance: 3,
+        frame_limit: 30,
+        fancy: false,
+        smooth_lighting: false,
+        clouds: false,
+        entity_shadows: false,
+        particles: 2,
+        animations: false,
+        minimap: false,
+        mesh_threads: 1,
+        chunk_uploads: 1,
+        chunk_budget: 1,
+        vsync: false,
+        low_latency: false,
+        frustum_culling: true,
+        anaglyph: false,
+    }),
+];
+
+#[cfg(any(target_os = "horizon", test))]
+impl Settings {
+    fn nx_graphics_level(&self) -> Option<usize> {
+        let current = NxGraphicsConfig::read(self);
+        NX_GRAPHICS_PRESETS.iter().position(|(_, config)| *config == current)
+    }
+
+    fn nx_graphics_label(&self) -> String {
+        format!("Switch Preset: {}", self.nx_graphics_level()
+            .map_or("Custom", |index| NX_GRAPHICS_PRESETS[index].0))
+    }
+
+    fn nx_cycle_graphics(&mut self) {
+        let next = self.nx_graphics_level()
+            .map_or(0, |index| (index + 1) % NX_GRAPHICS_PRESETS.len());
+        NX_GRAPHICS_PRESETS[next].1.apply(self);
+    }
+}
+
 impl Settings {
     fn graphics_level(&self) -> Option<usize> {
         GRAPHICS_LEVELS.iter().position(|level| {
@@ -698,6 +874,8 @@ impl Settings {
             Setting::Fov => Some(f32::from(self.fov.saturating_sub(30)) / 80.),
             Setting::HandFov => Some(f32::from(self.hand_fov.saturating_sub(30)) / 80.),
             Setting::Brightness => Some(f32::from(self.gamma) / 100.),
+            // A discrete button is easier to operate with the Switch cursor.
+            Setting::GraphicsQuality if cfg!(target_os = "horizon") => None,
             Setting::GraphicsQuality => Some(
                 GRAPHICS_LEVELS
                     .iter()
@@ -728,6 +906,8 @@ impl Settings {
             Setting::HandFov => self.hand_fov = 30 + (value * 80.).round() as u16,
             // Steps of 5 so the untouched 100% is easy to drag back to.
             Setting::Brightness => self.gamma = (value * 100.).round() as u8,
+            // Ignore slider events for the Switch preset button.
+            Setting::GraphicsQuality if cfg!(target_os = "horizon") => {}
             Setting::GraphicsQuality => {
                 let level =
                     &GRAPHICS_LEVELS[(value * (GRAPHICS_LEVELS.len() - 1) as f32).round() as usize];
@@ -964,7 +1144,13 @@ impl Settings {
             ),
             Clouds => format!("Clouds: {}", on(self.clouds)),
             EntityShadows => format!("Entity Shadows: {}", on(self.entity_shadows)),
+            RenderScale if cfg!(target_os = "horizon") && self.render_scale == 0 => {
+                "World Resolution: Auto".into()
+            }
             RenderScale => format!("World Resolution: {}%", self.render_scale),
+            #[cfg(target_os = "horizon")]
+            GraphicsQuality => self.nx_graphics_label(),
+            #[cfg(not(target_os = "horizon"))]
             GraphicsQuality => format!(
                 "Graphics Quality: {}",
                 self.graphics_level()
@@ -1087,10 +1273,14 @@ impl Settings {
                     100 => 85,
                     85 => 70,
                     70 => 55,
+                    55 if cfg!(target_os = "horizon") => 0,
                     _ => 100,
                 };
             }
-            GraphicsQuality => {}
+            GraphicsQuality => {
+                #[cfg(target_os = "horizon")]
+                self.nx_cycle_graphics();
+            }
             CloudHeight => {
                 self.cloud_height = if self.cloud_height >= 256 {
                     108
@@ -1209,6 +1399,8 @@ impl Settings {
                 }
             };
         }
+        #[cfg(target_os = "horizon")]
+        number!(nx_console_hud, 2);
         number!(music, 100);
         number!(sound, 100);
         if let Some(value) = values
@@ -1248,7 +1440,9 @@ impl Settings {
         boolean!(clouds, "clouds");
         boolean!(entity_shadows, "entity_shadows");
         number!(render_scale, 100);
-        if !matches!(s.render_scale, 55 | 70 | 85 | 100) {
+        if !(matches!(s.render_scale, 55 | 70 | 85 | 100)
+            || (cfg!(target_os = "horizon") && s.render_scale == 0))
+        {
             s.render_scale = 100;
         }
         number!(cloud_height, 256);
@@ -1434,6 +1628,8 @@ impl Settings {
         values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
+        #[cfg(target_os = "horizon")]
+        put!(nx_console_hud);
         put!(
             music,
             sound,

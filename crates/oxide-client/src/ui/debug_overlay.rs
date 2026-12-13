@@ -102,9 +102,21 @@ impl DebugOverlay {
         if self.elapsed >= 1. || self.memory.is_none() {
             self.updates = stats.stream.accepted.saturating_sub(self.accepted);
             self.accepted = stats.stream.accepted;
-            let memory = native_memory();
-            self.memory = memory.and_then(memory_lines);
-            self.peak_resident = memory.map(|m| m.3);
+            #[cfg(target_os = "horizon")]
+            {
+                let (live, peak) = crate::nx_heap::sample();
+                self.memory = Some([
+                    format!("Rust heap: {:.1} MiB", live as f64 / 1048576.),
+                    format!("Rust heap peak: {:.1} MiB", peak as f64 / 1048576.),
+                ]);
+                self.peak_resident = None;
+            }
+            #[cfg(not(target_os = "horizon"))]
+            {
+                let memory = native_memory();
+                self.memory = memory.and_then(memory_lines);
+                self.peak_resident = memory.map(|m| m.3);
+            }
             self.elapsed = 0.;
         }
         if self.performance {

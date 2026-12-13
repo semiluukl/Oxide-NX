@@ -264,6 +264,25 @@ pub fn mesh_sections(
     let mut climate = ColumnClimate::default();
     let mut meshed = Vec::new();
     for section in (0..crate::terrain::SECTIONS).filter(|&s| sections & 1 << s != 0) {
+        // Oxide-NX: empty sections still publish a replacement, removing any
+        // previous GPU geometry and restoring fully open visibility.
+        if cfg!(any(target_os = "horizon", test)) {
+            if cancelled() {
+                return None;
+            }
+            let base = section * 16;
+            if chunk.block.chunks_exact(CHUNK_HEIGHT).all(|column| {
+                column[base..base + 16].iter().all(|&id| id == block::AIR)
+            }) {
+                meshed.push(MeshedSection {
+                    section: section as u8,
+                    greedy: GreedyStats::default(),
+                    prepared: PreparedChunk::new(&Mesh::default()),
+                    visibility: crate::render_scene::Visibility::OPEN,
+                });
+                continue;
+            }
+        }
         let mut mesh = Mesh::default();
         let greedy = mesh.append_chunk_cancellable(
             terrain,

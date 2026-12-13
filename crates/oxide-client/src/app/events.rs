@@ -26,6 +26,16 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => self.mouse_used(),
             _ => {}
         }
+        // Oxide-NX v0.4 async text fields: avoid competing with the foreground
+        // system keyboard for presentation or input, but preserve lifecycle events.
+        #[cfg(target_os = "horizon")]
+        if self.nx_keyboard_active() && matches!(&event,
+            WindowEvent::RedrawRequested | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+            | WindowEvent::CursorMoved { .. } | WindowEvent::Touch(_))
+        {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.leave_game(gui::Screen::Main);
@@ -42,9 +52,18 @@ impl ApplicationHandler for App {
                 self.resume_redraw(was_drawable);
             }
             WindowEvent::Occluded(occluded) => {
+                // Oxide-NX audio resume recovery
+                #[cfg(target_os = "horizon")]
+                if self.occluded && !occluded {
+                    crate::nx_audio::request_resume();
+                }
                 let was_drawable = self.drawable();
                 self.occluded = occluded;
                 self.resume_redraw(was_drawable);
+            }
+            #[cfg(target_os = "horizon")]
+            WindowEvent::Focused(true) => {
+                crate::nx_audio::request_resume();
             }
             WindowEvent::Focused(false) => {
                 self.gui.release_server_scroll();
@@ -126,6 +145,10 @@ impl ApplicationHandler for App {
         event: DeviceEvent,
     ) {
         if self.benchmark.is_some() {
+            return;
+        }
+        #[cfg(target_os = "horizon")]
+        if self.nx_keyboard_active() {
             return;
         }
         // The browser reports a touch's movement as mouse motion too; touch look has its own.
@@ -307,9 +330,15 @@ impl ApplicationHandler for App {
         }
         #[cfg(debug_assertions)]
         self.sync_debug_shaders();
+        // Oxide-NX: use one clock sample for the physics step and its movement packet.
+        let position_now = Instant::now();
+        #[cfg(target_os = "horizon")]
+        let network_clock = self.remote.as_ref().and_then(|s| s.nx_movement_clock(position_now));
+        #[cfg(not(target_os = "horizon"))]
+        let network_clock = None;
         if !paused {
             self.update_commands();
-            self.update_player();
+            self.update_player(network_clock);
         } else {
             self.last_physics = Instant::now();
         }
@@ -348,7 +377,12 @@ impl ApplicationHandler for App {
             session.set_motion(self.player.velocity);
             session.set_falling(self.player.fall_distance, self.player.air);
             session.set_eye_dip(self.player.y_size);
-            if let Err(error) = session.update_position(pose, self.player.on_ground) {
+            let position_result = if network_clock.is_some() {
+                session.update_position_at(pose, self.player.on_ground, position_now)
+            } else {
+                session.update_position(pose, self.player.on_ground)
+            };
+            if let Err(error) = position_result {
                 self.error = Some(error);
                 event_loop.exit();
                 return;
@@ -356,6 +390,13 @@ impl ApplicationHandler for App {
         }
         self.update_cpu_ms = update_started.elapsed().as_secs_f64() * 1000.;
         let now = Instant::now();
+        // The game/network update above must still run while the keyboard is open.
+        // Only skip scheduling graphics frames; maintain a short polling deadline.
+        #[cfg(target_os = "horizon")]
+        if self.nx_keyboard_active() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(20)));
+            return;
+        }
         let mut due = self.last_stat_save + Duration::from_secs(10);
         if self.remote.is_some() || self.local_server.is_some() {
             due = due.min(update_started + Duration::from_millis(50));
@@ -384,6 +425,15 @@ impl ApplicationHandler for App {
                 window.request_redraw();
             }
         }
+
+        // Oxide-NX movement deadline
+        #[cfg(target_os = "horizon")]
+        if let Some(deadline) = self.remote.as_ref()
+            .and_then(|s| s.nx_movement_deadline())
+        {
+            due = due.min(deadline);
+        }
+
         event_loop.set_control_flow(ControlFlow::WaitUntil(due));
     }
 }

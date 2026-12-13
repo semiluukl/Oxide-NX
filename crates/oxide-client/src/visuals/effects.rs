@@ -6,7 +6,11 @@ use crate::{
     terrain::Terrain,
 };
 use glam::{DVec3, Vec3};
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{Decoder, Sink, Source};
+#[cfg(not(target_os = "horizon"))]
+use rodio::{OutputStream, OutputStreamBuilder};
+#[cfg(target_os = "horizon")]
+use crate::nx_audio::{OutputStream, OutputStreamBuilder};
 use std::{
     collections::BTreeMap,
     io::Cursor,

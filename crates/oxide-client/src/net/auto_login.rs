@@ -77,7 +77,41 @@ impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
+    #[cfg(target_os = "horizon")]
+    fn nx_recover_replace(&self) -> Result<()> {
+        let previous = self.path.with_extension("json.nx-replace-old");
+        if previous.try_exists()? {
+            if self.path.try_exists()? {
+                // The new file was installed; remove the obsolete copy.
+                std::fs::remove_file(&previous)?;
+            } else {
+                // Replacement was interrupted before the new file was installed.
+                std::fs::rename(&previous, &self.path)?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "horizon")]
+    fn nx_install_file(&self, temporary: &std::path::Path) -> Result<()> {
+        use std::io::ErrorKind;
+        match std::fs::rename(temporary, &self.path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(e.into()),
+        }
+        let previous = self.path.with_extension("json.nx-replace-old");
+        std::fs::rename(&self.path, &previous).context("Could not stage old login file")?;
+        if let Err(e) = std::fs::rename(temporary, &self.path) {
+            // If rollback fails, the next read will retry recovery.
+            let _ = std::fs::rename(&previous, &self.path);
+            return Err(e).context("Could not replace login file");
+        }
+        std::fs::remove_file(&previous).context("Could not remove obsolete login file")?;
+        Ok(())
+    }
     fn read(&self) -> Result<serde_json::Value> {
+        #[cfg(target_os = "horizon")]
+        self.nx_recover_replace()?;
         let data = match std::fs::read(&self.path) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -101,11 +135,18 @@ impl Store {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        #[cfg(target_os = "horizon")]
+        self.nx_recover_replace()?;
         // A fresh sibling avoids following a pre-existing temporary-file symlink.
         static NEXT_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[cfg(not(target_os = "horizon"))]
+        let session_id = std::process::id() as u128;
+        #[cfg(target_os = "horizon")]
+        let session_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let temporary = self.path.with_extension(format!(
             "json.{}.{}.tmp",
-            std::process::id(),
+            session_id,
             NEXT_WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let mut options = std::fs::OpenOptions::new();
@@ -120,6 +161,9 @@ impl Store {
             file.write_all(&serde_json::to_vec_pretty(value)?)?;
             file.sync_all()?;
             drop(file);
+            #[cfg(target_os = "horizon")]
+            return self.nx_install_file(&temporary).context("Could not save logins");
+            #[cfg(not(target_os = "horizon"))]
             std::fs::rename(&temporary, &self.path).context("Could not save logins")
         })();
         if result.is_err() {
@@ -407,7 +451,39 @@ mod platform {
 #[path = "auto_login/keychain.rs"]
 mod platform;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+// Oxide-NX opt-in SD storage. This is reversible encoding, not encryption.
+#[cfg(any(target_os = "horizon", test))]
+mod horizon_storage {
+    use super::*;
+    const PREFIX: &[u8] = b"horizon-sd-file-v1\0";
+
+    pub fn seal(bytes: &[u8], _key: &[u8]) -> Result<Vec<u8>> {
+        Ok([PREFIX, bytes].concat())
+    }
+    pub fn open(bytes: &[u8], _key: &[u8]) -> Result<Vec<u8>> {
+        Ok(bytes.strip_prefix(PREFIX)
+            .context("Saved password belongs to another storage format")?
+            .to_vec())
+    }
+    pub fn remove(_key: &str) -> Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn sd_format_round_trip() -> Result<()> {
+        let bytes = seal(b"synthetic-test-secret", b"example.test:25565\nplayer")?;
+        assert_eq!(open(&bytes, b"example.test:25565\nplayer")?, b"synthetic-test-secret");
+        assert!(open(b"linux-file-v1\0synthetic-test-secret", b"test").is_err());
+        assert!(open(b"invalid", b"test").is_err());
+        remove("test")?;
+        Ok(())
+    }
+}
+#[cfg(target_os = "horizon")]
+use horizon_storage as platform;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos", target_os = "horizon")))]
 mod platform {
     use super::*;
     pub fn seal(_bytes: &[u8], _key: &[u8]) -> Result<Vec<u8>> {

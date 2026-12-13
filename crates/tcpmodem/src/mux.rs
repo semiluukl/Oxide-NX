@@ -134,13 +134,19 @@ impl Multiplexer {
                 "The socket must be connected and open in both directions",
             ));
         }
-        let setup = (|| -> io::Result<(TcpStream, TcpStream)> {
+        let setup = (|| -> io::Result<(Option<TcpStream>, Option<TcpStream>)> {
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
             if config.tcp_nodelay() {
                 socket.set_nodelay(true)?;
             }
-            Ok((socket.try_clone()?, socket.try_clone()?))
+            // Oxide-NX shared Hydra socket
+            #[cfg(target_os = "horizon")]
+            { Ok((None, None)) }
+
+            #[cfg(not(target_os = "horizon"))]
+            { Ok((Some(socket.try_clone()?),
+                  Some(socket.try_clone()?))) }
         })();
         let (read_half, write_half) = match setup {
             Ok(halves) => halves,
@@ -393,7 +399,8 @@ impl fmt::Debug for Multiplexer {
 
 // ==================================================================== threads
 
-fn writer_main(inner: &Arc<Inner>, mut socket: TcpStream) {
+fn writer_main(inner: &Arc<Inner>, owned: Option<TcpStream>) {
+    let mut socket = owned.as_ref().unwrap_or(&inner.socket);
     inner.thread_exited(0, Some((WRITER, thread::current().id())));
     let result = catch_unwind(AssertUnwindSafe(|| inner.scheduler.run(inner, &mut socket)));
     match result {
@@ -407,7 +414,8 @@ fn writer_main(inner: &Arc<Inner>, mut socket: TcpStream) {
     inner.thread_exited(WRITER, None);
 }
 
-fn reader_main(inner: &Arc<Inner>, mut socket: TcpStream) {
+fn reader_main(inner: &Arc<Inner>, owned: Option<TcpStream>) {
+    let mut socket = owned.as_ref().unwrap_or(&inner.socket);
     inner.thread_exited(0, Some((READER, thread::current().id())));
     let mut buf = vec![0u8; READ_BUFFER_SIZE];
     let (eof, result) = match catch_unwind(AssertUnwindSafe(|| {
@@ -716,7 +724,7 @@ impl Inner {
     }
 
     /// Reader epilogue: drain until the peer closes (bounded), then close the socket.
-    fn on_reader_exit(&self, socket: &mut TcpStream, buf: &mut [u8], eof: bool) {
+    fn on_reader_exit(&self, socket: &mut &TcpStream, buf: &mut [u8], eof: bool) {
         if !eof && !self.socket_closed.load(Ordering::Acquire) {
             let deadline = Instant::now() + CLOSE_LINGER;
             if socket.set_read_timeout(Some(CLOSE_LINGER)).is_ok() {

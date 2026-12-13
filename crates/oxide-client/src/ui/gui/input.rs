@@ -8,6 +8,82 @@ fn slider_position(x: f32, rect: [f32; 4]) -> f32 {
 }
 
 impl Gui {
+    // Oxide-NX v0.4 async text fields
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_keyboard_target(&self) -> Option<NxKeyboardTarget> {
+        if self.pending_link.is_some() {
+            return None;
+        }
+        let sign = if self.screen == Screen::Sign {
+            let sign = self.sign.as_ref()?;
+            if sign.line >= sign.lines.len() { return None; }
+            Some((sign.pos, sign.line))
+        } else {
+            if !self.screen.accepts_text() { return None; }
+            None
+        };
+        Some(NxKeyboardTarget {
+            screen: self.screen,
+            name_focus: self.name_focus,
+            sign,
+            server_edit: if self.screen == Screen::EditServer { self.server_edit } else { None },
+            login: (self.screen == Screen::LoginSettings)
+                .then(|| (self.login_server.clone(), self.login_username.clone())),
+        })
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_start_keyboard(&mut self, target: &NxKeyboardTarget)
+        -> std::io::Result<std::thread::JoinHandle<Option<String>>>
+    {
+        let (initial, limit) = if let Some((_, line)) = target.sign {
+            let sign = self.sign.as_ref().ok_or_else(||
+                std::io::Error::other("Sign editor closed"))?;
+            (sign.lines[line].clone(), 15)
+        } else {
+            let limit = match self.screen {
+                Screen::Chat | Screen::Sleep => 100,
+                Screen::CreateWorld if self.name_focus => 32,
+                Screen::RenameWorld => 32,
+                Screen::AddWaypoint => 24,
+                Screen::LogoText => 20,
+                Screen::Pets => crate::pet::NAME_LENGTH as u32,
+                Screen::LoginSettings => 93,
+                _ => 255,
+            };
+            (self.field().clone(), limit)
+        };
+        // The worker owns only the input string; GUI/game state stays on the main thread.
+        std::thread::Builder::new().name("nx-text-keyboard".into())
+            .spawn(move || nx_keyboard_text(&initial, limit))
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_apply_keyboard(&mut self, target: NxKeyboardTarget, text: &str) {
+        if self.nx_keyboard_target().as_ref() != Some(&target) {
+            return;
+        }
+        if let Some((_, index)) = target.sign {
+            if let Some(sign) = &mut self.sign {
+                let mut line = String::new();
+                for c in text.chars() {
+                    if crate::hud::font_glyph(c).is_some()
+                        && line.encode_utf16().count() + c.len_utf16() <= 15
+                    {
+                        line.push(c);
+                    }
+                }
+                sign.lines[index] = line;
+            }
+            self.reset_sign_blink();
+        } else {
+            // Preserve Oxide's existing filtering, limits and selection handling.
+            self.select_all();
+            self.text(text);
+            self.opened = Instant::now();
+        }
+    }
+
     pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> Option<ChatLink> {
         if !matches!(self.screen, Screen::Chat | Screen::Sleep)
             || self.pending_link.is_some()
@@ -299,6 +375,63 @@ impl Gui {
         true
     }
     /// The middle of each button that can be pressed, for a controller's d-pad.
+    // Oxide-NX controller menu navigation
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_menu_targets(&self, (w, h): (f32, f32)) -> Vec<NxMenuTarget> {
+        // These screens have bespoke input; preserve their original behavior.
+        if matches!(self.screen, Screen::Game | Screen::Chat | Screen::Sleep |
+            Screen::Sign | Screen::EmoteEditor | Screen::Achievements |
+            // Oxide-NX graphical controller guide v0.5.1
+            Screen::ItemsControls | Screen::Statistics) {
+            return Vec::new();
+        }
+        let mut targets = Vec::new();
+        let mut field = |x, y, name| targets.push(NxMenuTarget {
+            rect: [x, y, 200., 20.], field: Some(name), slider: None, server_row: None, safe: true,
+        });
+        let x = w / 2. - 100.;
+        if self.pending_link.is_none() {
+            match self.screen {
+                Screen::EditServer => { field(x, h / 2. - 44., true); field(x, h / 2. - 4., false); }
+                Screen::DirectConnect => field(x, (h / 4.).floor() + 58., false),
+                Screen::CreateWorld => { field((w / 2.).floor() - 100., 60., true); field((w / 2.).floor() - 100., 116., false); }
+                Screen::RenameWorld => field((w / 2.).floor() - 100., 60., true),
+                Screen::LoginSettings => field(x, 90., false),
+                Screen::LogoText => field(x, 124., false),
+                Screen::AddWaypoint => field(x, 104., false),
+                Screen::Pets => { let [x, y] = crate::pets_menu::Layout::new(w, h).field(); field(x, y, false); }
+                _ => {}
+            }
+            let layout = match self.screen {
+                Screen::Singleplayer => Some(crate::menus::Layout::worlds(w, h, self.world_rows.len())),
+                Screen::TexturePacks => Some(crate::menus::Layout::texture_packs(w, h, self.packs.len())),
+                Screen::Language => Some(crate::menus::Layout::languages(w, h, self.languages.len())),
+                _ => None,
+            };
+            if let Some(layout) = layout {
+                targets.extend(self.list.nx_visible_rects(&layout).into_iter().map(|rect| NxMenuTarget {
+                    rect, field: None, slider: None, server_row: None, safe: true,
+                }));
+            }
+        }
+        targets.extend(buttons(self, w, h).into_iter().filter(|b| b.enabled).map(|b| {
+            let slider = match b.action {
+                Action::Change(s) if self.options.slider(s).is_some() => Some(s),
+                _ => None,
+            };
+            // Never initially focus destructive actions or accepting credentials/links.
+            let safe = !matches!(b.action, Action::DeleteConfirm | Action::ServerDeleteConfirm |
+                Action::LoginAccept | Action::OpenChatLink | Action::LoginDelete | Action::Quit);
+            // Oxide-NX spatial menu navigation v0.4.3
+            let server_row = match b.action {
+                Action::ServerSelect(i) => Some(i),
+                _ => None,
+            };
+            NxMenuTarget { rect: b.rect, field: None, slider, server_row, safe }
+        }));
+        targets
+    }
+
     pub fn button_centers(&self, (w, h): (f32, f32)) -> Vec<[f32; 2]> {
         buttons(self, w, h)
             .into_iter()
@@ -477,4 +610,24 @@ impl Gui {
             _ => {}
         }
     }
+}
+
+#[cfg(target_os = "horizon")]
+fn nx_keyboard_text(initial: &str, limit: u32) -> Option<String> {
+    use std::ffi::{c_char, CStr, CString};
+    unsafe extern "C" {
+        fn oxide_nx_keyboard(initial: *const c_char, limit: u32,
+                             output: *mut c_char, output_size: usize) -> u32;
+    }
+    let initial = CString::new(initial).ok()?;
+    let mut output = [0u8; 1024];
+    let rc = unsafe {
+        oxide_nx_keyboard(initial.as_ptr(), limit, output.as_mut_ptr().cast(), output.len())
+    };
+    if rc != 0 {
+        // A cancelled keyboard can also return an error. Never log the typed text.
+        eprintln!("[NX keyboard] cancelled or failed: 0x{rc:x}");
+        return None;
+    }
+    CStr::from_bytes_until_nul(&output).ok()?.to_str().ok().map(str::to_owned)
 }

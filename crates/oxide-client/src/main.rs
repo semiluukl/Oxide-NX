@@ -1,4 +1,15 @@
 mod app;
+#[cfg(target_os = "horizon")]
+mod nx_platform;
+#[cfg(target_os = "horizon")]
+mod nx_audio;
+#[cfg(target_os = "horizon")]
+mod nx_resolution;
+#[cfg(target_os = "horizon")]
+mod nx_heap;
+#[cfg(target_os = "horizon")]
+#[global_allocator]
+static NX_ALLOC: nx_heap::Tracked = nx_heap::Tracked;
 mod assets;
 mod audio;
 mod benchmark;
@@ -74,6 +85,14 @@ struct Options {
     /// Record frame timings and coordinates to a CSV file.
     #[arg(long, value_name = "CSV")]
     frame_log: Option<PathBuf>,
+    /// NX experiment: requested frame latency (ignored when Low Latency is on).
+    #[cfg(target_os = "horizon")]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(2..=4))]
+    nx_frame_latency: u32,
+    /// NX experiment: use the original separate upscale and HUD passes.
+    #[cfg(target_os = "horizon")]
+    #[arg(long)]
+    nx_legacy_render_passes: bool,
     /// Run the standard benchmark, write its JSON record here and exit (DocOps docs/BENCHMARK.md).
     #[arg(long, value_name = "JSON", conflicts_with_all = [
         "server", "snapshot", "entity_preview", "import_world", "singleplayer_server",
@@ -144,7 +163,31 @@ impl Options {
 }
 
 fn main() -> Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "horizon")]
+    nx_platform::init()?;
+    // Oxide-NX console HUD v0.5.2
+    #[cfg(target_os = "horizon")]
+    eprintln!("[NX HUD] v0.5.2 console HUD active");
+    // Oxide-NX graphical controller guide v0.5.1
+    #[cfg(target_os = "horizon")]
+    eprintln!("[NX CONTROLS] v0.5.1 graphical controller guide active");
+    // Oxide-NX v0.5.0 quick action wheel
+    #[cfg(target_os = "horizon")]
+    eprintln!("[NX QUICK] v0.5.0 quick action wheel active");
+    // Oxide-NX spatial menu navigation v0.4.3
+    #[cfg(target_os = "horizon")]
+    eprintln!("[NX MENU] v0.4.3 spatial navigation active");
+    #[cfg(target_os = "horizon")]
+    let mut options = Options::try_parse_from(nx_platform::launch_args()?)?;
+    #[cfg(target_os = "horizon")]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        NX_FRAME_LATENCY.store(options.nx_frame_latency, Relaxed);
+        NX_LEGACY_RENDER_PASSES.store(options.nx_legacy_render_passes, Relaxed);
+        eprintln!("[NX GPU] requested frame latency={}, fused upscale/HUD={}",
+            options.nx_frame_latency, !options.nx_legacy_render_passes);
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "horizon")))]
     let mut options = Options::parse();
     // The page has no command line: it supplies the player's jar and name.
     #[cfg(target_arch = "wasm32")]
@@ -154,6 +197,10 @@ fn main() -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     let mut options = Options::try_parse_from(["oxide-client", "--username", &launch.username])
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    #[cfg(target_os = "horizon")]
+    if options.singleplayer_server.is_some() {
+        anyhow::bail!("Oxide-NX uses native singleplayer; Java server JARs are unsupported on Horizon OS");
+    }
     let benchmark = options
         .benchmark
         .clone()
@@ -494,6 +541,8 @@ fn main() -> Result<()> {
         last_entity_attack: None,
         show_performance: options.fps,
         frame_meter: frame_metrics::FrameMeter::default(),
+        #[cfg(target_os = "horizon")]
+        nx_resolution: nx_resolution::Governor::default(),
         frame_log,
         update_cpu_ms: 0.,
         minimap,
@@ -670,6 +719,8 @@ struct App {
     last_entity_attack: Option<(i32, Instant)>,
     show_performance: bool,
     frame_meter: frame_metrics::FrameMeter,
+    #[cfg(target_os = "horizon")]
+    nx_resolution: nx_resolution::Governor,
     frame_log: Option<frame_metrics::FrameLog>,
     update_cpu_ms: f64,
     gui: gui::Gui,
@@ -806,3 +857,28 @@ fn frame_deadline(
 
 #[cfg(test)]
 mod tests;
+
+
+// Oxide-NX v0.3 phase 4: launch-time renderer experiments.
+#[cfg(target_os = "horizon")]
+static NX_FRAME_LATENCY: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(2);
+#[cfg(target_os = "horizon")]
+static NX_LEGACY_RENDER_PASSES: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "horizon")]
+fn nx_frame_latency() -> u32 {
+    NX_FRAME_LATENCY.load(core::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(target_os = "horizon")]
+fn nx_legacy_render_passes() -> bool {
+    NX_LEGACY_RENDER_PASSES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+// Oxide-NX optimized NVK swapchain compatibility.
+#[cfg(target_os = "horizon")]
+#[used]
+#[unsafe(no_mangle)]
+pub static bh_wsi_switch_image_count:
+    core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(5);

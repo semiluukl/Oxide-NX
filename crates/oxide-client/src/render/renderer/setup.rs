@@ -92,6 +92,8 @@ impl Renderer {
                 }
             }
             config.present_mode = wgpu::PresentMode::AutoVsync;
+            #[cfg(target_os = "horizon")]
+            { config.desired_maximum_frame_latency = crate::nx_frame_latency(); }
             surface.configure(&device, config);
         }
         // The format the pipelines render through, which is the non-sRGB view

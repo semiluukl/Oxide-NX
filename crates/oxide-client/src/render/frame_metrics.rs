@@ -178,7 +178,7 @@ pub struct LocalTiming {
 
 /// Heap allocation counters, only with the `alloc-stats` feature.
 pub fn allocations() -> Option<(u64, u64)> {
-    #[cfg(feature = "alloc-stats")]
+    #[cfg(all(feature = "alloc-stats", not(target_os = "horizon")))]
     {
         use std::sync::atomic::Ordering::Relaxed;
         Some((
@@ -186,13 +186,13 @@ pub fn allocations() -> Option<(u64, u64)> {
             counting::BYTES.load(Relaxed),
         ))
     }
-    #[cfg(not(feature = "alloc-stats"))]
+    #[cfg(any(not(feature = "alloc-stats"), target_os = "horizon"))]
     {
         None
     }
 }
 
-#[cfg(feature = "alloc-stats")]
+#[cfg(all(feature = "alloc-stats", not(target_os = "horizon")))]
 mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -224,12 +224,34 @@ mod counting {
     static GLOBAL: Counting = Counting;
 }
 
-pub struct FrameLog {
-    writer: BufWriter<File>,
-    started: Instant,
+struct FrameRow {
     frame: u64,
+    elapsed_ms: f64,
+    frame_ms: f64,
+    redraw_ms: f64,
+    update_ms: f64,
+    stats: FrameStats,
+    position: glam::Vec3,
+    heap: Option<(u64, u64)>,
+    dropped: u64,
+}
+
+struct CsvSink {
+    writer: BufWriter<File>,
     refreshed: Instant,
     rss_bytes: Option<u64>,
+}
+
+pub struct FrameLog {
+    started: Instant,
+    frame: u64,
+    dropped: u64,
+    #[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+    sender: Option<std::sync::mpsc::SyncSender<FrameRow>>,
+    #[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+    worker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+    #[cfg(not(any(target_os = "horizon", all(test, not(target_arch = "wasm32")))))]
+    sink: CsvSink,
 }
 
 // Sample the kernel's resident-set counter, not virtual address space. Other
@@ -252,43 +274,40 @@ fn resident_bytes() -> Option<u64> {
         None
     }
 }
-impl FrameLog {
-    pub fn create(path: &Path) -> std::io::Result<Self> {
+impl CsvSink {
+    fn create(path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut writer = BufWriter::new(File::create(path)?);
+        let mut writer = BufWriter::with_capacity(64 * 1024, File::create(path)?);
         writeln!(
             writer,
-            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,minimap_ms,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads"
+            "frame,elapsed_ms,frame_ms,redraw_wall_ms,update_cpu_ms,water_prepare_ms,visible_chunks,total_chunks,water_index_bytes,x,y,z,entity_mesh_ms,entities,visible_entities,entity_mesh_bytes,chunk_pending,chunk_running,chunk_latency_ms,chunk_mesh_ms,chunk_accepted,chunk_discarded,chunk_payload_bytes,rss_bytes,sign_text_ms,sign_text_upload_bytes,texture_animation_ms,ui_ms,ui_upload_bytes,minimap_ms,atmosphere_ms,surface_acquire_ms,cloud_mesh_upload_bytes,chunk_ms,chunk_uploads,particles_ms,visibility_ms,encode_ms,present_ms,terrain_draws,terrain_triangles,water_triangles,local_tick_ms,local_ticks,local_stream_ms,local_light_ms,scene_encode_ms,queue_submit_ms,cull_nodes,cull_branches,cull_skipped_sections,greedy_faces,greedy_quads,nx_rust_heap_bytes,nx_rust_heap_peak_bytes,frame_log_dropped"
         )?;
+        writer.flush()?; // Detect startup/path failures before spawning the worker.
         Ok(Self {
             writer,
-            started: Instant::now(),
-            frame: 0,
             refreshed: Instant::now(),
             rss_bytes: resident_bytes(),
         })
     }
-    pub fn record(
-        &mut self,
-        frame_ms: f64,
-        redraw_ms: f64,
-        update_ms: f64,
-        stats: FrameStats,
-        position: glam::Vec3,
-    ) -> std::io::Result<()> {
-        self.frame += 1;
+    fn flush_due(&mut self) -> std::io::Result<()> {
         if self.refreshed.elapsed().as_secs_f64() >= 1. {
             self.writer.flush()?;
             self.rss_bytes = resident_bytes();
             self.refreshed = Instant::now();
         }
+        Ok(())
+    }
+    fn write_row(&mut self, row: FrameRow) -> std::io::Result<()> {
+        let FrameRow { frame, elapsed_ms, frame_ms, redraw_ms, update_ms,
+            stats, position, heap, dropped } = row;
+        self.flush_due()?;
         writeln!(
             self.writer,
-            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{}",
-            self.frame,
-            self.started.elapsed().as_secs_f64() * 1000.,
+            "{},{:.3},{frame_ms:.3},{redraw_ms:.3},{update_ms:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{:.3},{},{:.3},{:.3},{},{:.3},{:.3},{:.3},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{}",
+            frame,
+            elapsed_ms,
             stats.water_prepare_ms,
             stats.visible_chunks,
             stats.total_chunks,
@@ -337,7 +356,89 @@ impl FrameLog {
             stats.culling.sections_skipped,
             stats.stream.greedy.faces,
             stats.stream.greedy.quads,
+            heap.map_or_else(String::new, |v| v.0.to_string()),
+            heap.map_or_else(String::new, |v| v.1.to_string()),
+            dropped,
         )
+    }
+}
+
+impl FrameLog {
+    pub fn create(path: &Path) -> std::io::Result<Self> {
+        let sink = CsvSink::create(path)?;
+        #[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+        {
+            // Fixed capacity: no unbounded growth during a slow SD-card write.
+            let (sender, receiver) = std::sync::mpsc::sync_channel(256);
+            let worker = std::thread::Builder::new()
+                .name("nx-frame-log".into())
+                .stack_size(512 * 1024)
+                .spawn(move || csv_worker(sink, receiver))?;
+            Ok(Self { started: Instant::now(), frame: 0, dropped: 0,
+                sender: Some(sender), worker: Some(worker) })
+        }
+        #[cfg(not(any(target_os = "horizon", all(test, not(target_arch = "wasm32")))))]
+        {
+            Ok(Self { started: Instant::now(), frame: 0, dropped: 0, sink })
+        }
+    }
+    pub fn record(&mut self, frame_ms: f64, redraw_ms: f64, update_ms: f64,
+        stats: FrameStats, position: glam::Vec3) -> std::io::Result<()> {
+        self.frame += 1;
+        #[cfg(target_os = "horizon")]
+        let heap = Some(crate::nx_heap::sample());
+        #[cfg(not(target_os = "horizon"))]
+        let heap = None;
+        let row = FrameRow { frame: self.frame,
+            elapsed_ms: self.started.elapsed().as_secs_f64() * 1000.,
+            frame_ms, redraw_ms, update_ms, stats, position, heap,
+            dropped: self.dropped };
+        #[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+        {
+            use std::sync::mpsc::TrySendError;
+            match self.sender.as_ref().expect("live frame log").try_send(row) {
+                Ok(()) => Ok(()),
+                Err(TrySendError::Full(_)) => {
+                    self.dropped = self.dropped.saturating_add(1);
+                    Ok(()) // Never wait for the storage worker during gameplay.
+                }
+                Err(TrySendError::Disconnected(_)) => Err(std::io::Error::other(
+                    "Frame log worker stopped")),
+            }
+        }
+        #[cfg(not(any(target_os = "horizon", all(test, not(target_arch = "wasm32")))))]
+        { self.sink.write_row(row) }
+    }
+}
+
+#[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+fn csv_worker(mut sink: CsvSink, receiver: std::sync::mpsc::Receiver<FrameRow>) -> std::io::Result<()> {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok(row) => sink.write_row(row)?,
+            Err(RecvTimeoutError::Timeout) => sink.flush_due()?,
+            Err(RecvTimeoutError::Disconnected) => return sink.writer.flush(),
+        }
+    }
+}
+
+#[cfg(any(target_os = "horizon", all(test, not(target_arch = "wasm32"))))]
+impl Drop for FrameLog {
+    fn drop(&mut self) {
+        // Disconnect first, then drain the accepted rows and flush on clean exit.
+        drop(self.sender.take());
+        if let Some(worker) = self.worker.take() {
+            match worker.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => eprintln!("[NX LOG] writer failed: {err}"),
+                Err(_) => eprintln!("[NX LOG] writer panicked"),
+            }
+        }
+        if self.dropped != 0 {
+            eprintln!("[NX LOG] dropped {} frame samples", self.dropped);
+        }
     }
 }
 

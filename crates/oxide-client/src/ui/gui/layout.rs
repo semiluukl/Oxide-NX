@@ -160,13 +160,14 @@ fn main_menu_buttons(add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::TexturePacks,
     );
-    add([x, y + 84., 98., 20.], "Options...", true, Action::Options);
-    add(
-        [x + 102., y + 84., 98., 20.],
-        "Quit Game",
-        true,
-        Action::Quit,
-    );
+    // Oxide-NX: use the HOME menu to close the application.
+    #[cfg(target_os = "horizon")]
+    add([x, y + 84., 200., 20.], "Options...", true, Action::Options);
+    #[cfg(not(target_os = "horizon"))]
+    {
+        add([x, y + 84., 98., 20.], "Options...", true, Action::Options);
+        add([x + 102., y + 84., 98., 20.], "Quit Game", true, Action::Quit);
+    }
 }
 
 fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
@@ -556,6 +557,12 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             true,
             Action::Language,
         );
+        // Oxide-NX console HUD v0.5.2: use the empty cell beside Language.
+        #[cfg(target_os = "horizon")]
+        add([w/2.+5.,h/6.+144.,150.,20.],
+            match gui.options.nx_console_hud {
+                0 => "Console HUD: Off", 1 => "Console HUD: Compact", _ => "Console HUD: Full",
+            }, true, Action::NxHudCycle);
     } else if screen == Screen::VideoSettings {
         // The row above Done: the debug-only button on the left, the
         // renderer notices on the right.
@@ -689,6 +696,18 @@ fn add_waypoint_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
 }
 
 fn controls_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    // Oxide-NX graphical controller guide v0.5.1
+    #[cfg(target_os = "horizon")]
+    {
+        for (i, title) in ["Gameplay", "Menus", "Quick Actions", "Keyboard"].into_iter().enumerate() {
+            let label = if gui.nx_controls_page == i { format!("[{title}]") } else { title.into() };
+            add(nx_controls_tab_rect(i,w), &label, true, Action::NxControlsPage(i));
+        }
+        if gui.nx_controls_page != 3 {
+            add([w/2.-75.,h-27.,150.,20.], "Done", true, Action::SettingsDone);
+            return;
+        }
+    }
     for (row, index) in CONTROL_ORDER.into_iter().enumerate() {
         let key = key_name(gui.options.bindings[index]);
         let text = if gui.pending_binding == Some(index) {

@@ -197,6 +197,9 @@ pub enum Action {
     /// A click on a color under the pet's name: the digit that follows its `&`.
     PetColor(char),
     SettingsDone,
+    // Oxide-NX console HUD v0.5.2
+    #[cfg(target_os = "horizon")]
+    NxHudCycle,
     ClearAppearanceCache,
     LoginSettings(usize),
     LoginSave,
@@ -211,6 +214,9 @@ pub enum Action {
     SetSlider(Setting, f32),
     Performance,
     Controls,
+    // Oxide-NX graphical controller guide v0.5.1
+    #[cfg(target_os = "horizon")]
+    NxControlsPage(usize),
     Rebind(usize),
     TexturePacks,
     PackDone,
@@ -260,6 +266,18 @@ pub struct SignEdit {
     pub lines: [String; 4],
     pub line: usize,
 }
+// Oxide-NX v0.4 async text fields
+// Identity only: never retain or log the field's password/text in this token.
+#[cfg(target_os = "horizon")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct NxKeyboardTarget {
+    screen: Screen,
+    name_focus: bool,
+    sign: Option<(glam::IVec3, usize)>,
+    server_edit: Option<usize>,
+    login: Option<(String, String)>,
+}
+
 pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
@@ -314,6 +332,8 @@ pub struct Gui {
     /// GuiOptionsHMI's tooltip: where the pointer last moved more than 5, and when.
     item_still: std::cell::Cell<([i32; 2], Instant)>,
     pub options: crate::settings::Settings,
+    #[cfg(target_os = "horizon")]
+    pub nx_hud_reserve: bool,
     pub startup_graphics_backend: crate::settings::GraphicsBackend,
     pub startup_integrated_gpu: bool,
     pub active_mesh_threads: Option<u8>,
@@ -321,6 +341,8 @@ pub struct Gui {
     pub packs: Vec<crate::assets::TexturePack>,
     pub selected: Option<usize>,
     pub pending_binding: Option<usize>,
+    #[cfg(target_os = "horizon")]
+    pub nx_controls_page: usize,
     pub world_name: String,
     pub world_seed: String,
     /// The new world starts in Creative mode (release 1.6.4's GuiCreateWorld).
@@ -517,6 +539,8 @@ impl Gui {
             item_binding: None,
             item_still: std::cell::Cell::new(([0; 2], Instant::now())),
             options: crate::settings::Settings::default(),
+            #[cfg(target_os = "horizon")]
+            nx_hud_reserve: false,
             startup_graphics_backend: Default::default(),
             startup_integrated_gpu: false,
             active_mesh_threads: None,
@@ -524,6 +548,8 @@ impl Gui {
             packs: Vec::new(),
             selected: None,
             pending_binding: None,
+            #[cfg(target_os = "horizon")]
+            nx_controls_page: 0,
             world_name: "New World".into(),
             world_seed: String::new(),
             world_creative: false,
@@ -1128,6 +1154,25 @@ fn sensitivity_pointer(cursor: [f32; 2], size: (u32, u32), (w, h): (f32, f32)) -
     ]
 }
 
+// Oxide-NX controller menu navigation
+#[cfg(target_os = "horizon")]
+#[derive(Clone, Copy)]
+pub(crate) struct NxMenuTarget {
+    pub rect: [f32; 4],
+    pub field: Option<bool>,
+    pub slider: Option<Setting>,
+    // Oxide-NX spatial menu navigation v0.4.3
+    pub server_row: Option<usize>,
+    pub safe: bool,
+}
+#[cfg(target_os = "horizon")]
+impl NxMenuTarget {
+    pub fn center(self) -> [f32; 2] {
+        [self.rect[0] + self.rect[2] / 2., self.rect[1] + self.rect[3] / 2.]
+    }
+    pub fn contains(self, point: [f32; 2]) -> bool { inside(point, self.rect) }
+}
+
 struct Button {
     rect: [f32; 4],
     label: String,
@@ -1201,6 +1246,12 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     crate::settings::ZOOM_BINDING,
     crate::settings::EMOTE_BINDING,
 ];
+#[cfg(target_os = "horizon")]
+pub(crate) fn nx_controls_tab_rect(i: usize, w: f32) -> [f32; 4] {
+    let total = (w - 12.).min(380.);
+    let cell = total / 4.;
+    [((w-total)/2. + cell*i as f32).floor(), 17., cell.floor()-2., 19.]
+}
 fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
     [
         (w / 2.).floor() - 155. + (row % 2) as f32 * 160.,
@@ -1252,8 +1303,12 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
     use crate::settings::Setting::*;
     Some(match setting {
         RenderScale => {
-            "Draws the world with fewer pixels, then stretches it to the window. \
-             Lower is faster on a slow graphics card but blurrier. Menus and HUD stay sharp."
+            if cfg!(target_os = "horizon") {
+                "Lower resolution is faster. Auto adjusts 55-100% during play. Menus and HUD stay sharp."
+            } else {
+                "Draws the world with fewer pixels, then stretches it to the window. \
+                 Lower is faster on a slow graphics card but blurrier. Menus and HUD stay sharp."
+            }
         }
         MeshThreads => {
             "CPU threads that build chunks. More load terrain sooner; too many can cut \
@@ -1308,8 +1363,14 @@ fn performance_hint(setting: crate::settings::Setting) -> Option<&'static str> {
              each option does. Almost free while F3 is closed."
         }
         GraphicsQuality => {
-            "Sets World Resolution, Render Distance, Particles, Graphics, Smooth \
-             Lighting, Clouds and Entity Shadows at once. Low is fastest."
+            if cfg!(target_os = "horizon") {
+                "Cycles Performance, Balanced (Auto resolution), Quality and Battery Saver. \
+                 Changes FPS, graphics, minimap and chunk settings. Manual edits show Custom. \
+                 Rejoin to apply mesh threads."
+            } else {
+                "Sets World Resolution, Render Distance, Particles, Graphics, Smooth \
+                 Lighting, Clouds and Entity Shadows at once. Low is fastest."
+            }
         }
         _ => return None,
     })

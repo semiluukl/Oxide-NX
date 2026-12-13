@@ -60,6 +60,8 @@ pub struct LocalWorld {
     unloading: BTreeMap<ChunkKey, saving::PendingUnload>,
     prefetch: BTreeMap<ChunkKey, saving::Prefetched>,
     stream_origin: Option<(ChunkKey, i32)>,
+    spawn_order_centre: Option<ChunkKey>,
+    spawn_order: Vec<ChunkKey>,
     stream_wanted: BTreeSet<(i32, ChunkKey)>,
     /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
     extra: BTreeMap<ChunkKey, Tag>,
@@ -524,6 +526,8 @@ impl LocalWorld {
             unloading: BTreeMap::new(),
             prefetch: BTreeMap::new(),
             stream_origin: None,
+            spawn_order_centre: None,
+            spawn_order: Vec::new(),
             stream_wanted: BTreeSet::new(),
             modified: BTreeSet::new(),
             occupied: BTreeSet::new(),

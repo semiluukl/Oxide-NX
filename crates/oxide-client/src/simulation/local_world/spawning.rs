@@ -16,23 +16,29 @@ impl LocalWorld {
             0,
             (eyes.z / 16.).floor() as i32,
         );
-        let mut chunks = Vec::new();
-        for dx in -8..=8 {
-            for dz in -8..=8 {
-                chunks.push((centre.x + dx, centre.z + dz));
+        // Temporarily move the cached list out so spawn_kind can borrow the world mutably.
+        let mut chunks = std::mem::take(&mut self.spawn_order);
+        let key = (centre.x, centre.z);
+        if self.spawn_order_centre != Some(key) || chunks.is_empty() {
+            chunks.clear();
+            for dx in -8..=8 {
+                for dz in -8..=8 {
+                    chunks.push((centre.x + dx, centre.z + dz));
+                }
             }
+            // ChunkCoordIntPair.hashCode, in a HashSet grown to 512 buckets (Java 8 turns buckets of
+            // 9 or more into trees, whose order this doesn't follow; World.rand is unseeded anyway).
+            let hash = |&(x, z): &(i32, i32)| {
+                let h = (if x < 0 { i32::MIN } else { 0 })
+                    | (x & 32767) << 16
+                    | (if z < 0 { 32768 } else { 0 })
+                    | z & 32767;
+                let h = h as u32;
+                (h ^ h >> 16) & 511
+            };
+            chunks.sort_by_key(hash);
+            self.spawn_order_centre = Some(key);
         }
-        // ChunkCoordIntPair.hashCode, in a HashSet grown to 512 buckets (Java 8 turns buckets of
-        // 9 or more into trees, whose order this doesn't follow; World.rand is unseeded anyway).
-        let hash = |&(x, z): &(i32, i32)| {
-            let h = (if x < 0 { i32::MIN } else { 0 })
-                | (x & 32767) << 16
-                | (if z < 0 { 32768 } else { 0 })
-                | z & 32767;
-            let h = h as u32;
-            (h ^ h >> 16) & 511
-        };
-        chunks.sort_by_key(hash);
         // EnumCreatureType: monsters, creatures and water creatures, in that order.
         for pass in [Pass::Monster, Pass::Creature, Pass::Water] {
             if pass == Pass::Monster && self.difficulty == 0 {
@@ -52,6 +58,7 @@ impl LocalWorld {
                 self.spawn_kind(pass, &chunks);
             }
         }
+        self.spawn_order = chunks;
     }
 
     /// One pass of SpawnerAnimals.performSpawning over `chunks`.

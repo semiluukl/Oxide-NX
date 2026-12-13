@@ -24,7 +24,7 @@ serde_json = "1"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 winit = "0.30.13"
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
-rodio = { version = "=0.21.1", default-features = false, features = ["playback", "lewton", "hound"] }
+rodio = { version = "=0.21.1", default-features = false, features = ["lewton", "hound"] }
 lewton = "=0.10.2"
 base64 = "0.22"
 url = "2"
@@ -35,12 +35,12 @@ web-time = "1.1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # SHA-256 of the downloaded default textures; already built for rustls.
 ring = "0.17"
-arboard = { version = "3.7.0", default-features = false }
+arboard = { version = "=3.6.1", default-features = false }
 # Hydra Protocol side channel: TCP multiplexing, wire-compatible with the Java TCPModem.
 tcpmodem = { path = "../tcpmodem" }
 
 # Controllers (src/app/gamepad.rs).
-[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "horizon", target_arch = "wasm32")))'.dependencies]
 gilrs = "0.11.2"
 
 # The browser build (DocOps docs/WEB.md): WebGPU, the page's canvas, storage and WebSocket.
@@ -76,5 +76,11 @@ objc2-game-controller = { version = "0.3.2", default-features = false, features 
     "GCPhysicalInputProfile",
 ] }
 
-[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "horizon"))'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+
+[target.'cfg(not(target_os = "horizon"))'.dependencies]
+rodio = { version = "=0.21.1", default-features = false, features = ["playback"] }
+
+[target.'cfg(target_os = "horizon")'.dependencies]
+horizon-nx = { path = "../../../horizon-switch/crates/horizon-nx" }

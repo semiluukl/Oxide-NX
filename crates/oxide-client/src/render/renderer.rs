@@ -870,9 +870,23 @@ impl Renderer {
         self.atmosphere.show_clouds = enabled;
     }
 
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_render_scale(&self) -> u8 {
+        self.render_scale
+    }
+
     pub fn set_render_scale(&mut self, percent: u8) {
+        // Zero is the persisted Auto option, never a texture dimension.
+        let percent = if cfg!(target_os = "horizon") && percent == 0 { 70 } else { percent };
         self.render_scale = percent;
         if percent == 100 || self.anaglyph {
+            // Keep the last scaled target and pipeline on NX. Auto resolution
+            // can return from 100% without recreating the upscale pipeline.
+            // Anaglyph and the legacy comparison path retain old behavior.
+            #[cfg(target_os = "horizon")]
+            if percent == 100 && !self.anaglyph && !crate::nx_legacy_render_passes() {
+                return;
+            }
             self.scaled_scene = None;
             return;
         }
@@ -886,7 +900,8 @@ impl Renderer {
     }
 
     fn active_scaled_scene(&self) -> Option<&ScaledScene> {
-        if self.anaglyph {
+        // At native resolution a retained scaled scene is only a cache.
+        if self.anaglyph || self.render_scale == 100 {
             return None;
         }
         #[cfg(debug_assertions)]
@@ -920,7 +935,10 @@ impl Renderer {
             let latency = if options.low_latency && (options.vsync || !metal) {
                 1
             } else {
-                2
+                #[cfg(target_os = "horizon")]
+                { crate::nx_frame_latency() }
+                #[cfg(not(target_os = "horizon"))]
+                { 2 }
             };
             if config.present_mode != mode || config.desired_maximum_frame_latency != latency {
                 config.present_mode = mode;

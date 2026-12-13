@@ -101,6 +101,21 @@ pub struct Slots {
 }
 
 impl Slots {
+    // Oxide-NX controller menu navigation
+    // Match GuiSlot's actual bound scroll and click coordinates; clip to the view.
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn nx_visible_rects(&self, l: &Layout) -> Vec<[f32; 4]> {
+        let origin = l.top + l.header + 4. - l.bind(self.scrolled) as i32 as f32;
+        let first = (((l.top - origin) / l.slot).floor() as usize).min(l.count);
+        let end = (((l.bottom - origin) / l.slot).ceil() as usize).min(l.count);
+        (first..end).filter_map(|row| {
+            let y = origin + row as f32 * l.slot;
+            let top = y.max(l.top);
+            let bottom = (y + l.slot).min(l.bottom);
+            (bottom - top >= 4.).then_some([l.middle() - 110., top, 220., bottom - top])
+        }).collect()
+    }
+
     /// GuiSlot.drawScreen on the frame the button goes down.
     pub fn press(&mut self, l: &Layout, p: [f32; 2]) -> Press {
         self.grab = None;

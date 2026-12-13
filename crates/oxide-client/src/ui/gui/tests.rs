@@ -195,7 +195,10 @@ fn oxide_credits_fit_title_menu() {
             .any(|button| button.action == Action::Credits)
     );
     assert_eq!(gui.click([110., 202.], size), Some(Action::Options));
+    #[cfg(not(target_os = "horizon"))]
     assert_eq!(gui.click([210., 202.], size), Some(Action::Quit));
+    #[cfg(target_os = "horizon")]
+    assert_eq!(gui.click([210., 202.], size), Some(Action::Options));
     gui.screen = Screen::OxideSettings;
     assert_eq!(gui.click([240., 98.], size), Some(Action::Credits));
     gui.screen = Screen::Credits;
@@ -1355,7 +1358,11 @@ fn performance_controls_fit() {
     }
     assert_eq!(
         gui.click([160., slider.rect[1] + 10.], (320, 240)),
-        Some(Action::SetSlider(Setting::GraphicsQuality, 0.5))
+        if cfg!(target_os = "horizon") {
+            Some(Action::Change(Setting::GraphicsQuality))
+        } else {
+            Some(Action::SetSlider(Setting::GraphicsQuality, 0.5))
+        }
     );
 }
 
@@ -1441,7 +1448,8 @@ fn performance_and_video_hover_hints() {
         over(&gui, Action::Change(Setting::GraphicsQuality), 320., 240.),
         size,
     );
-    assert!(hint_plate(&gui, &b, 320., 240., hovered).is_none());
+    assert_eq!(hint_plate(&gui, &b, 320., 240., hovered).is_none(),
+        !cfg!(target_os = "horizon"));
     gui.release_slider();
     // The other screens' buttons have none: the same option on Options says nothing.
     gui.screen = Screen::Options;

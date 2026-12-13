@@ -357,9 +357,16 @@ impl<L: Level> Blocks<'_, L> {
             while left > 0 {
                 left -= 1;
                 let v = next(lcg);
-                let p = base + IVec3::new(v & 15, v >> 16 & 127, v >> 8 & 15);
-                let id = blocks.get_block(p).0;
+                // Oxide-NX random block optimization
+                let x = v & 15;
+                let y = (v >> 16) & 127;
+                let z = (v >> 8) & 15;
+
+                let index = ((x * 16 + z) * 128 + y) as usize;
+                let id = blocks.block[index];
+
                 if ticks_randomly(id) {
+                    let p = base + IVec3::new(x, y, z);
                     ticking = Some((p, id));
                     break;
                 }

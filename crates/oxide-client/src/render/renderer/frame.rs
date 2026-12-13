@@ -373,6 +373,32 @@ impl Renderer {
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+        // NX: composite the scaled world and the native-resolution HUD in one
+        // color-only pass. Both pipelines have the same output format and no depth.
+        // active_scaled_scene excludes stereo and debug shader paths.
+        #[cfg(target_os = "horizon")]
+        if !crate::nx_legacy_render_passes()
+            && let Some(scaled) = self.active_scaled_scene()
+        {
+            self.encode_scene(encoder, &scaled.color, &self.bindings, &scaled.depth);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("NX upscale and HUD"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            scaled.encode_upscale(&mut pass);
+            // Rebind group 0: the upscale and HUD pipelines use different layouts.
+            self.encode_hud(&mut pass);
+            return;
+        }
         #[cfg(debug_assertions)]
         let terrain_pipeline = self.prism_terrain.as_ref().filter(|pipeline| {
             pipeline.dimension == self.debug_dimension
@@ -403,12 +429,20 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.bindings, &[]);
-            pass.set_pipeline(&self.hud_pipeline);
-            draw_dynamic(&mut pass, &self.hud);
-            pass.set_pipeline(&self.crosshair_pipeline);
-            draw_dynamic(&mut pass, &self.crosshair);
+            self.encode_hud(&mut pass);
         }
+    }
+
+    fn encode_hud(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.hud.count == 0 && self.crosshair.count == 0 {
+            return;
+        }
+        // Set the pipeline before rebinding when switching from upscale.
+        pass.set_pipeline(&self.hud_pipeline);
+        pass.set_bind_group(0, &self.bindings, &[]);
+        draw_dynamic(pass, &self.hud);
+        pass.set_pipeline(&self.crosshair_pipeline);
+        draw_dynamic(pass, &self.crosshair);
     }
 
     fn encode_native_scene(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -473,6 +507,7 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, camera: &Camera, log_timings: bool) -> Result<()> {
+        self.stats.surface_acquire_ms = 0.;
         self.stats.scene_encode_ms = 0.;
         self.stats.queue_submit_ms = 0.;
         self.stats.encode_ms = 0.;

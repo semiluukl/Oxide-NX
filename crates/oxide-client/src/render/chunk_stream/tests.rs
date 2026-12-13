@@ -12,6 +12,55 @@ fn terrain() -> Terrain {
 }
 
 #[test]
+fn nx_empty_sections_replace_old_geometry() {
+    let world = terrain();
+    let sections = crate::mesh::mesh_sections(&world, (0, 0), ALL_SECTIONS, || false).unwrap();
+    assert_eq!(sections.len(), crate::terrain::SECTIONS);
+    assert!(!sections[0].prepared.opaque.indices.is_empty());
+    for section in &sections[1..] {
+        assert!(section.prepared.opaque.indices.is_empty());
+        assert!(section.prepared.water.mesh.indices.is_empty());
+        assert_eq!(section.visibility, crate::render_scene::Visibility::OPEN);
+    }
+    let empty = Terrain::empty();
+    let mut empty = empty;
+    empty.chunks.insert((0, 0), Chunk::new());
+    let rebuilt = crate::mesh::mesh_sections(&empty, (0, 0), 1, || false).unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert!(rebuilt[0].prepared.opaque.indices.is_empty());
+    assert!(crate::mesh::mesh_sections(&empty, (0, 0), 1, || true).is_none());
+}
+
+#[test]
+fn nx_ready_queue_prefers_nearby_and_releases_stale() -> Result<()> {
+    let mut world = terrain();
+    let chunk = Arc::clone(&world.chunks[&(0, 0)]);
+    world.chunks.insert((8, 0), chunk);
+    let mut stream = ChunkStream::with_workers(2)?;
+    for &key in world.chunks.keys() {
+        stream.invalidate(&world, key);
+    }
+    stream.dispatch(&world, (0, 0))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while stream.ready.len() < 2 {
+        stream.receive();
+        anyhow::ensure!(Instant::now() < deadline, "Meshing did not complete");
+        thread::sleep(Duration::from_millis(1));
+    }
+    stream.ready.sort_by_key(|done| done.key);
+    stream.set_upload_center((8, 0));
+    assert_eq!(stream.ready[stream.next_upload_index().unwrap()].key, (8, 0));
+    stream.invalidate(&world, (8, 0));
+    assert_eq!(stream.ready.len(), 1);
+    assert!(!stream.running.contains_key(&(8, 0)));
+    assert!(stream.pending.contains_key(&(8, 0)));
+    assert_eq!(stream.stats().discarded, 1);
+    stream.dispatch(&world, (8, 0))?;
+    assert!(stream.running.contains_key(&(8, 0)));
+    Ok(())
+}
+
+#[test]
 fn resets_release_old_jobs() -> Result<()> {
     let mut world = terrain();
     let template = Arc::clone(&world.chunks[&(0, 0)]);

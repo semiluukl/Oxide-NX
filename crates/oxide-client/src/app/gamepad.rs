@@ -12,10 +12,14 @@ use super::*;
 mod apple;
 #[cfg(target_os = "macos")]
 use apple::Source;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_os = "horizon", target_arch = "wasm32")))]
 mod gilrs;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_os = "horizon", target_arch = "wasm32")))]
 use self::gilrs::Source;
+#[cfg(target_os = "horizon")]
+mod nx;
+#[cfg(target_os = "horizon")]
+use self::nx::Source;
 
 /// The browser build has no controllers.
 #[cfg(target_arch = "wasm32")]
@@ -115,10 +119,21 @@ impl<T: Copy + PartialEq> Repeat<T> {
     }
 }
 
+// Oxide-NX v0.5.0 quick action wheel
+#[cfg(target_os = "horizon")]
+mod quick_wheel;
+
 pub(crate) struct Pad {
+    #[cfg(target_os = "horizon")]
+    nx_quick: quick_wheel::QuickWheel,
     source: Source,
     state: State,
     last_held: u32,
+    #[cfg(target_os = "horizon")]
+    nx_keyboard_release: bool,
+    // Oxide-NX v0.4 async text fields
+    #[cfg(target_os = "horizon")]
+    nx_keyboard_job: Option<(Option<gui::NxKeyboardTarget>, std::thread::JoinHandle<Option<String>>, Instant)>,
     last_update: Instant,
     /// `App::captured` at the last update.
     captured: bool,
@@ -136,6 +151,13 @@ pub(crate) struct Pad {
     pointer: [f32; 2],
     arrow: Repeat<usize>,
     chat_scroll: Repeat<i8>,
+    // Oxide-NX controller menu navigation
+    #[cfg(target_os = "horizon")]
+    pub(super) nx_menu_focus: bool,
+    #[cfg(target_os = "horizon")]
+    pub(super) nx_menu_screen: Option<(gui::Screen, bool)>,
+    #[cfg(target_os = "horizon")]
+    nx_menu_repeat: Repeat<usize>,
 }
 
 impl Default for Pad {
@@ -144,6 +166,10 @@ impl Default for Pad {
             source: Source::default(),
             state: State::default(),
             last_held: 0,
+            #[cfg(target_os = "horizon")]
+            nx_keyboard_release: false,
+            #[cfg(target_os = "horizon")]
+            nx_keyboard_job: None,
             last_update: Instant::now(),
             captured: false,
             used: false,
@@ -157,6 +183,14 @@ impl Default for Pad {
             pointer: [0.; 2],
             arrow: Repeat { held: None },
             chat_scroll: Repeat { held: None },
+            #[cfg(target_os = "horizon")]
+            nx_quick: Default::default(),
+            #[cfg(target_os = "horizon")]
+            nx_menu_focus: false,
+            #[cfg(target_os = "horizon")]
+            nx_menu_screen: None,
+            #[cfg(target_os = "horizon")]
+            nx_menu_repeat: Repeat { held: None },
         }
     }
 }
@@ -181,8 +215,61 @@ fn step(from: [f32; 2], direction: [f32; 2], targets: &[[f32; 2]]) -> Option<[f3
         .map(|(_, to)| to)
 }
 
+// Oxide-NX spatial menu navigation v0.4.3
+#[cfg(target_os = "horizon")]
+fn nx_menu_step(from: gui::NxMenuTarget, direction: [f32; 2],
+    targets: &[gui::NxMenuTarget]) -> Option<gui::NxMenuTarget> {
+    let center = from.center();
+    let horizontal = direction[0] != 0.;
+    let axis = if horizontal { 0 } else { 1 };
+    let cross = 1 - axis;
+    let candidate = |to: gui::NxMenuTarget| {
+        let c = to.center();
+        let along = (c[axis] - center[axis]) * direction[axis];
+        if along <= 4. { return None; }
+        // Do not move to a control in an overlapping column/row along the
+        // requested axis (e.g. the details arrow beside a server on Down).
+        let gap = if direction[axis] > 0. {
+            to.rect[axis] - (from.rect[axis] + from.rect[axis+2])
+        } else {
+            from.rect[axis] - (to.rect[axis] + to.rect[axis+2])
+        };
+        if gap < -1. { return None; }
+        let overlap = (from.rect[cross] + from.rect[cross+2])
+            .min(to.rect[cross] + to.rect[cross+2])
+            - from.rect[cross].max(to.rect[cross]);
+        // Left/right must stay on the same visual row. No diagonal fallback.
+        if horizontal && overlap < from.rect[3].min(to.rect[3]) * 0.5 {
+            return None;
+        }
+        let across = (c[cross] - center[cross]).abs();
+        // For vertical moves, prefer a control that covers the current column.
+        let column_gap = (to.rect[cross] - center[cross])
+            .max(center[cross] - (to.rect[cross] + to.rect[cross+2])).max(0.);
+        Some((gap.max(0.), along, across, column_gap, to))
+    };
+    if horizontal {
+        return targets.iter().copied().filter_map(candidate)
+            .min_by(|a,b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .map(|(_,_,_,_,t)| t);
+    }
+    // Up/down: first find the nearest row, then the best column within it.
+    let nearest = targets.iter().copied().filter_map(candidate)
+        .map(|v| v.0).min_by(f32::total_cmp)?;
+    targets.iter().copied().filter_map(candidate)
+        .filter(|v| v.0 <= nearest + 4.)
+        .min_by(|a,b| a.3.total_cmp(&b.3).then(a.2.total_cmp(&b.2)).then(a.1.total_cmp(&b.1)))
+        .map(|(_,_,_,_,t)| t)
+}
+
 impl App {
     pub(super) fn update_pad(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "horizon")]
+        if self.nx_keyboard_active() {
+            self.nx_poll_keyboard();
+            // Never pass keyboard-confirmation buttons through to the game.
+            return;
+        }
         let Some(window) = &self.window else {
             return;
         };
@@ -192,6 +279,8 @@ impl App {
         let (focused, size) = (window.has_focus(), window.inner_size());
         let now = Instant::now();
         if self.pad.source.poll(&mut self.pad.state) {
+            #[cfg(target_os = "horizon")]
+            self.pad.nx_quick.cancel();
             self.pad.state = State::default();
             self.pad.sneaking = false;
             self.pad.used = false;
@@ -205,7 +294,17 @@ impl App {
         let held = self.pad.state.take_held();
         let pressed = held & !self.pad.last_held;
         self.pad.last_held = held;
+        // Consume applet confirmation/cancellation buttons until released.
+        #[cfg(target_os = "horizon")]
+        if self.pad.nx_keyboard_release {
+            if held == 0 {
+                self.pad.nx_keyboard_release = false;
+            }
+            return;
+        }
         if !focused {
+            #[cfg(target_os = "horizon")]
+            self.pad.nx_quick.cancel();
             self.release_pad();
             return;
         }
@@ -231,6 +330,52 @@ impl App {
                 self.release_pad_mouse(button);
             }
         }
+        #[cfg(target_os = "horizon")]
+        if self.nx_quick_input(pressed, held, right, now, event_loop) {
+            return;
+        }
+        #[cfg(target_os = "horizon")]
+        if !captured {
+            if pressed & BACK != 0
+                && (self.gui.screen.accepts_text() || self.gui.screen == gui::Screen::Sign)
+            {
+                self.nx_open_keyboard();
+                return;
+            }
+            if self.gui.screen == gui::Screen::Sign {
+                if pressed & UP != 0 {
+                    self.pad_key(KeyCode::ArrowUp, event_loop);
+                }
+                if pressed & DOWN != 0 {
+                    self.pad_key(KeyCode::ArrowDown, event_loop);
+                }
+            }
+        }
+        // Oxide-NX graphical controller guide v0.5.1
+        #[cfg(target_os = "horizon")]
+        if self.gui.screen == gui::Screen::Controls && self.gui.pending_link.is_none()
+            && self.gui.pending_binding.is_none() {
+            if pressed & (B | START) != 0 {
+                self.menu_action(gui::Action::SettingsDone,event_loop);
+                return;
+            }
+            if pressed & (LB | RB) != 0 {
+                let delta = if pressed & LB != 0 { 3 } else { 1 };
+                let page = (self.gui.nx_controls_page + delta) % 4;
+                self.menu_action(gui::Action::NxControlsPage(page),event_loop);
+                let (scale,(w,_)) = hud::gui_size(self.window_size());
+                let [x,y,width,height] = gui::nx_controls_tab_rect(page,w);
+                self.pad.used = true;
+                self.pad.placed = true;
+                self.pad.nx_menu_focus = true;
+                self.pad.pointer = [0.;2];
+                self.pad.nx_menu_repeat.held = None;
+                self.pad.nx_menu_screen = Some((gui::Screen::Controls,false));
+                self.release_pad_mouse(0);
+                self.move_pointer([(x+width/2.)*scale,(y+height/2.)*scale]);
+                return;
+            }
+        }
         if pressed & START != 0 {
             self.pad_key(KeyCode::Escape, event_loop);
         }
@@ -243,16 +388,80 @@ impl App {
         if self.captured != captured {
             return;
         }
+        #[cfg(target_os = "horizon")]
+        if captured || self.gui.screen == gui::Screen::Chat {
+            self.pad.nx_menu_screen = None;
+            self.pad.nx_menu_focus = false;
+            self.pad.nx_menu_repeat.held = None;
+        }
         if captured {
             self.pad_world(pressed, left, right, seconds, event_loop);
+            #[cfg(target_os = "horizon")]
+            if pressed & BACK != 0 && self.gui.screen == gui::Screen::Chat {
+                self.nx_open_keyboard();
+            }
         } else if self.gui.screen == gui::Screen::Chat {
             self.pad_chat(pressed, held, [left[1], right[1]], now, event_loop);
         } else {
+            #[cfg(target_os = "horizon")]
+            if self.nx_pad_menu(pressed, held, left, right, seconds, now, event_loop) {
+                return;
+            }
             let stick = [0, 1].map(|i| if left[i] != 0. { left[i] } else { right[i] });
             self.pad_screen(pressed, held, stick, seconds, now, event_loop);
         }
     }
 
+    #[cfg(target_os = "horizon")]
+    fn nx_open_keyboard(&mut self) {
+        if self.nx_keyboard_active() || self.gui.pending_link.is_some() {
+            return;
+        }
+        self.release_pad();
+        let Some(target) = self.gui.nx_keyboard_target() else { return; };
+        match self.gui.nx_start_keyboard(&target) {
+            Ok(job) => {
+                self.pad.nx_keyboard_job = Some((Some(target), job, Instant::now()));
+                eprintln!("[NX keyboard] asynchronous text keyboard opened ({:?})", self.gui.screen);
+            }
+            Err(error) => eprintln!("[NX keyboard] worker creation failed: {error}"),
+        }
+        self.pad.last_update = Instant::now();
+        self.pad.nx_keyboard_release = true;
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(super) fn nx_keyboard_active(&self) -> bool {
+        self.pad.nx_keyboard_job.is_some()
+    }
+
+    #[cfg(target_os = "horizon")]
+    fn nx_poll_keyboard(&mut self) {
+        if let Some((target, job, last_log)) = &mut self.pad.nx_keyboard_job {
+            // Invalidate permanently when an incoming event closes/replaces the field.
+            // Keep the worker until it finishes; never launch a second applet.
+            if target.is_some() && self.gui.nx_keyboard_target().as_ref() != target.as_ref() {
+                *target = None;
+            }
+            if !job.is_finished() {
+                if last_log.elapsed() >= Duration::from_secs(5) {
+                    eprintln!("[NX keyboard] game loop alive while typing");
+                    *last_log = Instant::now();
+                }
+                return;
+            }
+        }
+        if let Some((target, job, _)) = self.pad.nx_keyboard_job.take() {
+            match (target, job.join()) {
+                (Some(target), Ok(Some(text))) => self.gui.nx_apply_keyboard(target, &text),
+                (_, Ok(_)) => {}, // Cancelled or the original field no longer exists.
+                (_, Err(_)) => eprintln!("[NX keyboard] worker panicked"),
+            }
+            self.pad.last_update = Instant::now();
+            self.pad.nx_keyboard_release = true;
+            eprintln!("[NX keyboard] asynchronous text keyboard closed");
+        }
+    }
     fn pad_world(
         &mut self,
         pressed: u32,
@@ -296,6 +505,143 @@ impl App {
                 self.pad_key(key, event_loop);
             }
         }
+    }
+
+    #[cfg(target_os = "horizon")]
+    fn nx_pad_menu(&mut self, pressed: u32, held: u32, left: [f32; 2], right: [f32; 2],
+        seconds: f32, now: Instant, event_loop: &ActiveEventLoop) -> bool {
+        let (scale, logical) = hud::gui_size(self.window_size());
+        let targets = self.gui.nx_menu_targets(logical);
+        if targets.is_empty() {
+            self.pad.nx_menu_screen = None;
+            self.pad.nx_menu_focus = false;
+            self.pad.nx_menu_repeat.held = None;
+            return false;
+        }
+        let screen = (self.gui.screen, self.gui.pending_link.is_some());
+        let changed = self.pad.nx_menu_screen != Some(screen);
+        self.pad.nx_menu_screen = Some(screen);
+        let point = |t: gui::NxMenuTarget| t.center().map(|v| (v * scale).round());
+        if changed {
+            self.pad.used = true;
+            self.pad.placed = true;
+            self.pad.pointer = [0.; 2];
+            self.pad.nx_menu_focus = true;
+            self.pad.nx_menu_repeat.held = None;
+            self.release_pad_mouse(0);
+            self.release_pad_mouse(1);
+            let preferred = if self.gui.screen == gui::Screen::Multiplayer
+                && self.gui.pending_link.is_none() {
+                targets.iter().copied().find(|t| t.server_row.is_some()
+                    && t.server_row == self.gui.server_selected)
+            } else { None };
+            if let Some(t) = preferred.or_else(|| targets.iter().copied().find(|t| t.safe)) {
+                self.move_pointer(point(t));
+            } else {
+                self.pad.nx_menu_focus = false;
+            }
+            // Do not activate a control using the button that opened this screen.
+            return true;
+        }
+        if pressed & B != 0 {
+            // Return one level instead of Escape's desktop behavior of closing all settings.
+            let action = if self.gui.pending_link.is_some() { Some(gui::Action::CancelChatLink) }
+                else { match self.gui.screen {
+                    gui::Screen::Performance => Some(gui::Action::VideoSettings),
+                    gui::Screen::Options | gui::Screen::VideoSettings | gui::Screen::OxideSettings => Some(gui::Action::SettingsDone),
+                    gui::Screen::CreateWorld | gui::Screen::RenameWorld | gui::Screen::DeleteWorld => Some(gui::Action::Singleplayer),
+                    _ => None,
+                }};
+            if let Some(action) = action { self.menu_action(action, event_loop); }
+            else { self.pad_key(KeyCode::Escape, event_loop); }
+            return true;
+        }
+        // Right stick keeps the original virtual pointer (for sliders, pets and custom panels).
+        if right[0].abs().max(right[1].abs()) >= 0.25
+            && held & (UP | DOWN | LEFT | RIGHT) == 0
+            && left[0].abs().max(left[1].abs()) < 0.5 {
+            self.pad.nx_menu_focus = false;
+            self.pad.nx_menu_repeat.held = None;
+        }
+        let stick_arrow = if left[0].abs().max(left[1].abs()) >= 0.5 {
+            Some(if left[0].abs() > left[1].abs() {
+                if left[0] < 0. { 2 } else { 3 }
+            } else if left[1] > 0. { 0 } else { 1 })
+        } else { None };
+        let direction = ARROWS.iter().position(|a| pressed & a.0 != 0)
+            .or_else(|| ARROWS.iter().position(|a| held & a.0 != 0))
+            .or(stick_arrow);
+        if let Some(i) = self.pad.nx_menu_repeat.update(direction, now) {
+            let cursor = self.cursor.map(|v| v / scale);
+            let current = targets.iter().copied().find(|t| t.contains(cursor));
+            let dir = ARROWS[i].2;
+            let mut next = None;
+            if let Some(from) = current {
+                // Server lists: traverse consecutive entries even if the next one
+                // is off-screen. At the final entry, Down reaches the footer.
+                if dir[1] != 0. && self.gui.screen == gui::Screen::Multiplayer
+                    && self.gui.pending_link.is_none() && let Some(row) = from.server_row {
+                    let adjacent = if dir[1] < 0. { row.checked_sub(1) }
+                        else { row.checked_add(1).filter(|&j| j < self.gui.servers.len()) };
+                    if let Some(j) = adjacent {
+                        let size = self.window_size();
+                        self.gui.reveal_server(j, size);
+                        next = self.gui.nx_menu_targets(logical).into_iter()
+                            .find(|t| t.server_row == Some(j));
+                    }
+                }
+                if next.is_none() {
+                    let visible = self.gui.nx_menu_targets(logical);
+                    next = nx_menu_step(from, dir, &visible);
+                }
+                // When no control exists in the requested direction, stay put.
+                if next.is_none() { next = Some(from); }
+            } else {
+                next = targets.iter().copied().filter(|t| t.safe)
+                    .min_by(|a, b| {
+                        let distance = |t: &gui::NxMenuTarget| {
+                            let c = t.center();
+                            (c[0]-cursor[0]).powi(2) + (c[1]-cursor[1]).powi(2)
+                        };
+                        distance(a).total_cmp(&distance(b))
+                    });
+            }
+            if let Some(next) = next {
+                self.pad.used = true;
+                self.pad.placed = true;
+                self.pad.pointer = [0.; 2];
+                self.pad.nx_menu_focus = true;
+                self.release_pad_mouse(0);
+                self.move_pointer(point(next));
+            }
+        }
+        let cursor = self.cursor.map(|v| v / scale);
+        let targets = self.gui.nx_menu_targets(logical);
+        let target = targets.iter().copied().find(|t| t.contains(cursor));
+        let pressed = if direction.is_some() && self.pad.nx_menu_focus { pressed & !A } else { pressed };
+        if pressed & A != 0 {
+            if let Some(name) = target.and_then(|t| t.field) {
+                self.gui.focus(name);
+                self.nx_open_keyboard();
+                return true;
+            }
+        }
+        if self.pad.nx_menu_focus && let Some(t) = target {
+            if let Some(setting) = t.slider {
+                let delta = if pressed & LT != 0 { -0.05 } else if pressed & RT != 0 { 0.05 } else { 0. };
+                if delta != 0. && let Some(value) = self.gui.options.slider(setting) {
+                    self.menu_action(gui::Action::SetSlider(setting, (value + delta).clamp(0., 1.)), event_loop);
+                    self.persist_options();
+                }
+                // Clicking a slider's center would overwrite its value. Use ZL/ZR instead.
+                return true;
+            }
+        }
+        // Let existing mouse/activation handling do the work, without its d-pad or left-stick motion.
+        let arrows = UP | DOWN | LEFT | RIGHT;
+        self.pad_screen(pressed & !arrows, held & !arrows,
+            if self.pad.nx_menu_focus { [0.; 2] } else { right }, seconds, now, event_loop);
+        true
     }
 
     fn pad_screen(
@@ -432,6 +778,8 @@ impl App {
         self.pad.pointer = [0.; 2];
         self.pad.arrow.held = None;
         self.pad.chat_scroll.held = None;
+        #[cfg(target_os = "horizon")]
+        { self.pad.nx_menu_repeat.held = None; }
         if self.pad.zoom {
             self.release_pad_zoom();
         }

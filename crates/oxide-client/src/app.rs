@@ -136,6 +136,8 @@ impl App {
             .map_or_else(String::new, |e| format!("Could not save options: {e}"));
     }
     fn apply_options(&mut self, remesh: bool) {
+        #[cfg(target_os = "horizon")]
+        self.nx_resolution.reset();
         // Signs bake their light into the chunk mesh, so Brightness remeshes too.
         let remesh = crate::lighting::set_display_gamma(self.gui.options.gamma) || remesh;
         hud::set_gui_scale(self.gui.options.gui_scale);

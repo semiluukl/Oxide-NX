@@ -1,0 +1,16 @@
+# Each argument is one line; do not add quotes.
+--username
+Oxide_Explorer
+--width
+1280
+--height
+720
+# Optional: use your own Beta 1.7.3 JAR or texture pack.
+# --assets
+# sdmc:/switch/Oxide-NX/assets/b1.7.3.jar
+# --sounds
+# sdmc:/switch/Oxide-NX/assets/resources
+# --graphics-backend
+# vulkan
+# --fps
+# --offline

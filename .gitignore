@@ -14,3 +14,34 @@ CLAUDE.md
 # Downloaded on first launch into the data folder (assets/default_textures.rs).
 /assets/textures.zip
 /assets/textures.json
+
+# Oxide-NX patch backups
+*-backup
+*.backup
+*.rs.before-*
+
+# Build outputs
+/target/
+/dist/
+*.nro
+*.nsp
+*.elf
+*.nso
+*.nacp
+
+# Runtime data
+*.log
+stderr*.txt
+stdout*.txt
+startup*.txt
+fatal*.txt
+frames*.csv
+login-passwords.json
+options.txt
+servers.dat
+/saves/
+/worlds/
+/screenshots/
+*.jar
+.env
+/oxide-nx-source-lock.json

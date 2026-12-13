@@ -280,6 +280,9 @@ impl Default for View {
 
 #[derive(Default)]
 pub struct Minimap {
+    // Oxide-NX console HUD v0.5.2: lift bottom-corner maps above the footer.
+    #[cfg(target_os = "horizon")]
+    pub nx_hud_reserve: bool,
     view: View,
     large: bool,
     sampled: Option<Sample>,
@@ -719,7 +722,12 @@ impl Minimap {
         } else if self.view.corner < 2 {
             5.
         } else {
-            height - map_width - 5. - caption_height
+            let top = height - map_width - 5. - caption_height;
+            #[cfg(target_os = "horizon")]
+            let top = if self.nx_hud_reserve {
+                (top - hud::NX_HUD_FOOTER * gui_scale / scale).max(5.)
+            } else { top };
+            top
         };
         let center = Vec2::new(left + radius, top + radius);
         let position = IVec2::new(cell.x, cell.z);

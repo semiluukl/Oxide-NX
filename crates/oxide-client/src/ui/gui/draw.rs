@@ -1,6 +1,10 @@
 //! Drawing the current screen into HUD meshes.
 
 use super::*;
+// Oxide-NX graphical controller guide v0.5.1
+#[cfg(target_os = "horizon")]
+#[path = "nx_controls.rs"]
+mod nx_controls;
 
 impl Gui {
     /// A GuiTextField: A0A0A0 round black, the text in E0E0E0 with the cursor blinking.
@@ -424,6 +428,10 @@ impl Gui {
             vertex.position[0] = ((w / 2.).floor() + 90.) * b.scale + x * cos - y * sin;
             vertex.position[1] = 70. * b.scale + x * sin + y * cos;
         }
+        // Oxide-NX spatial menu navigation v0.4.3
+        #[cfg(target_os = "horizon")]
+        let version = "Oxide-NX v0.4.3";
+        #[cfg(not(target_os = "horizon"))]
         let version = concat!("[Oxide] v", env!("CARGO_PKG_VERSION"));
         let copyright = "Not affiliated with Mojang AB";
         b.text("Minecraft Beta 1.7.3", 2., 2., [0.5; 3]);
@@ -621,18 +629,17 @@ impl Gui {
             86.,
             [0.8; 3],
         );
-        b.center(
-            "Use this password to log in next time?",
-            w / 2.,
-            111.,
-            [1.; 3],
-        );
-        b.center(
-            "Saved only if you choose Save Password.",
-            w / 2.,
-            125.,
-            [0.7; 3],
-        );
+        #[cfg(not(target_os = "horizon"))]
+        {
+            b.center("Use this password to log in next time?", w / 2., 111., [1.; 3]);
+            b.center("Saved only if you choose Save Password.", w / 2., 125., [0.7; 3]);
+        }
+        #[cfg(target_os = "horizon")]
+        {
+            b.center("Save for automatic login next time?", w / 2., 111., [1.; 3]);
+            b.center("SD password is NOT encrypted!", w / 2., 125., [1., 0.75, 0.3]);
+            b.center("Anyone with the SD card can read it.", w / 2., 137., [1., 0.75, 0.3]);
+        }
     }
 
     fn draw_login_settings(&self, b: &mut Builder<'_>, w: f32, h: f32) {
@@ -656,6 +663,8 @@ impl Gui {
         );
         let masked = "*".repeat(self.input.len());
         self.text_field(b, w / 2. - 100., 90., &masked, true);
+        #[cfg(target_os = "horizon")]
+        b.center("SD password is NOT encrypted!", w / 2., 148., [1., 0.75, 0.3]);
         if !self.login_notice.is_empty() {
             b.center(&self.login_notice, w / 2., h - 68., [0.75; 3]);
         }
@@ -873,6 +882,19 @@ impl Gui {
     }
 
     fn draw_settings(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        #[cfg(target_os = "horizon")]
+        if self.screen == Screen::Controls {
+            b.center("Nintendo Switch Controls",w/2.,5.,[1.;3]);
+            if self.nx_controls_page < 3 {
+                nx_controls::draw(b,w,h,self.nx_controls_page);
+            } else {
+                for (row,index) in CONTROL_ORDER.into_iter().enumerate() {
+                    let [x,y,_,_] = control_rect(row,w,h);
+                    b.text(crate::settings::CONTROLS[index].0,x+76.,y+7.,[1.;3]);
+                }
+            }
+            return;
+        }
         let title = match self.screen {
             Screen::Options => "Options",
             Screen::VideoSettings => "Video Settings",
@@ -1252,6 +1274,11 @@ impl Gui {
         let open = matches!(self.screen, Screen::Chat | Screen::Sleep);
         let chat_scale = f32::from(self.options.chat_scale) / 100.;
         let chat_y = h - 48.;
+        // Oxide-NX console HUD v0.5.2
+        #[cfg(target_os = "horizon")]
+        let chat_y = if self.nx_hud_reserve && !open {
+            chat_y - crate::hud::NX_HUD_CHAT_RESERVE
+        } else { chat_y };
         let chat_width = (w / chat_scale - 4.).clamp(1., f32::from(self.options.chat_width));
         let height = f32::from(if open {
             self.options.chat_focused_height

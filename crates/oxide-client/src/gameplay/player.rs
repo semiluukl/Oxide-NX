@@ -264,6 +264,17 @@ impl Player {
         }
     }
 
+    // Oxide-NX: execute at most one physics tick per scheduled movement packet.
+    // Missed ticks are not replayed after a stall. Preserve render interpolation.
+    pub fn advance_network_tick(&mut self, due: bool, phase: f64, terrain: &Terrain, input: Input, yaw: f32) {
+        if due {
+            self.previous = self.feet;
+            self.previous_y_size = self.y_size;
+            self.tick(terrain, input, yaw);
+        }
+        self.accumulator = phase.clamp(0., TICK);
+    }
+
     /// EntityLiving.isOnLadder, which in Alpha also counts a ladder at head height.
     fn on_ladder(&self, terrain: &Terrain) -> bool {
         environment::on_ladder(terrain, self.feet)

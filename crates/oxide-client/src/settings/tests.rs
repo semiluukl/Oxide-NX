@@ -232,6 +232,56 @@ fn performance_options_round_trip() -> Result<()> {
 }
 
 #[test]
+fn nx_graphics_presets_cycle_and_detect_custom() {
+    let mut settings = Settings {
+        music: 23, sound: 41, sensitivity: 0.7, texture_pack: "test.zip".into(),
+        ..Settings::default()
+    };
+    assert_eq!(settings.nx_graphics_label(), "Switch Preset: Custom");
+    for (index, (name, config)) in NX_GRAPHICS_PRESETS.iter().enumerate() {
+        settings.nx_cycle_graphics();
+        assert_eq!(settings.nx_graphics_level(), Some(index));
+        assert_eq!(settings.nx_graphics_label(), format!("Switch Preset: {name}"));
+        assert_eq!(NxGraphicsConfig::read(&settings), *config);
+        assert_eq!((settings.music, settings.sound), (23, 41));
+        assert_eq!(settings.sensitivity, 0.7);
+        assert_eq!(settings.texture_pack, "test.zip");
+    }
+    settings.nx_cycle_graphics();
+    assert_eq!(settings.nx_graphics_level(), Some(0));
+    settings.smooth_lighting = true;
+    assert_eq!(settings.nx_graphics_label(), "Switch Preset: Custom");
+    settings.nx_cycle_graphics();
+    assert_eq!(settings.nx_graphics_level(), Some(0));
+}
+
+#[test]
+fn nx_graphics_manual_edits_are_not_overwritten() {
+    let mut settings = Settings::default();
+    NX_GRAPHICS_PRESETS[1].1.apply(&mut settings);
+    assert_eq!(settings.render_scale, 0);
+    settings.change(Setting::FrameLimit);
+    let edited = NxGraphicsConfig::read(&settings);
+    assert_eq!(settings.nx_graphics_level(), None);
+    assert_eq!(settings.nx_graphics_label(), "Switch Preset: Custom");
+    assert_eq!(NxGraphicsConfig::read(&settings), edited);
+}
+
+#[cfg(target_os = "horizon")]
+#[test]
+fn nx_graphics_button_uses_discrete_presets() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.slider(Setting::GraphicsQuality), None);
+    settings.change(Setting::GraphicsQuality);
+    assert_eq!(settings.label(Setting::GraphicsQuality), "Switch Preset: Performance");
+    settings.change(Setting::GraphicsQuality);
+    assert_eq!(settings.label(Setting::GraphicsQuality), "Switch Preset: Balanced");
+    settings.set_slider(Setting::GraphicsQuality, 1.);
+    assert_eq!(settings.render_scale, 0);
+}
+
+#[cfg(not(target_os = "horizon"))]
+#[test]
 fn graphics_slider_applies_levels() {
     let mut options = Settings {
         mesh_threads: 3,

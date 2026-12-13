@@ -31,10 +31,33 @@ fn csv_columns_stay_aligned() -> std::io::Result<()> {
     assert_eq!(cell("scene_encode_ms"), "0.250");
     assert_eq!(cell("queue_submit_ms"), "0.500");
     assert_eq!(cell("present_ms"), "12.000");
+    assert_eq!(cell("frame_log_dropped"), "0");
+    #[cfg(not(target_os = "horizon"))]
+    assert_eq!(cell("nx_rust_heap_bytes"), "");
     #[cfg(target_os = "linux")]
     assert!(cell("rss_bytes").parse::<u64>().unwrap() > 0);
     Ok(())
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn nx_frame_log_drops_when_full_and_keeps_sequence() -> std::io::Result<()> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let mut log = FrameLog { started: Instant::now(), frame: 0, dropped: 0,
+        sender: Some(sender), worker: None };
+    let stats = FrameStats::default();
+    log.record(16., 12., 1., stats, glam::Vec3::ZERO)?;
+    log.record(16., 12., 1., stats, glam::Vec3::ZERO)?;
+    assert_eq!(log.dropped, 1);
+    assert_eq!(receiver.try_recv().unwrap().frame, 1);
+    log.record(16., 12., 1., stats, glam::Vec3::ZERO)?;
+    let row = receiver.try_recv().unwrap();
+    assert_eq!(row.frame, 3);
+    assert_eq!(row.dropped, 1);
+    drop(receiver);
+    assert!(log.record(16., 12., 1., stats, glam::Vec3::ZERO).is_err());
+    Ok(())
+}
+
 #[test]
 fn counter_reports_percentiles() {
     let mut meter = FrameMeter::default();
