@@ -430,7 +430,7 @@ impl Gui {
         }
         // Oxide-NX spatial menu navigation v0.4.3
         #[cfg(target_os = "horizon")]
-        let version = "Oxide-NX v0.4.3";
+        let version = "Oxide-NX v0.5.3";
         #[cfg(not(target_os = "horizon"))]
         let version = concat!("[Oxide] v", env!("CARGO_PKG_VERSION"));
         let copyright = "Not affiliated with Mojang AB";

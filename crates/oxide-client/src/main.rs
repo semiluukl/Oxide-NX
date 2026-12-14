@@ -173,7 +173,7 @@ fn main() -> Result<()> {
     eprintln!("[NX CONTROLS] v0.5.1 graphical controller guide active");
     // Oxide-NX v0.5.0 quick action wheel
     #[cfg(target_os = "horizon")]
-    eprintln!("[NX QUICK] v0.5.0 quick action wheel active");
+    eprintln!("[NX QUICK] v0.5.3 expanded quick wheel and player picker active");
     // Oxide-NX spatial menu navigation v0.4.3
     #[cfg(target_os = "horizon")]
     eprintln!("[NX MENU] v0.4.3 spatial navigation active");

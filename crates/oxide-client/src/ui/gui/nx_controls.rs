@@ -131,7 +131,7 @@ pub(super) fn draw(b: &mut Builder<'_>, w: f32, h: f32, page: usize) {
     let footer=match page {
         0=>["D-pad Up: Debug    Down: Hide HUD", "Left: Screenshot    Right: Hold to zoom"],
         1=>["A selects text fields; ZL/ZR adjust supported sliders.","L/R scroll lists; controls vary in special screens."],
-        _=>["Hold Minus + aim; release Minus or press A to confirm.","Return stick to centre or press B to cancel."],
+        _=>["Hold Minus + aim; release Minus or press A to confirm.","Player picker: D-pad, A select, X refresh, B cancel."],
     };
     for (i,text) in footer.into_iter().enumerate() {
         b.center(&fit(text,b,w-12.),c,yy(175.+i as f32*11.),MUTED);
